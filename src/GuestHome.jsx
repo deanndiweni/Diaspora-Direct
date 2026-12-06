@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { ArrowRight, Wallet } from "lucide-react";
+import { Wallet, ShieldCheck, Camera, MessageCircle } from "lucide-react";
 import { Capacitor } from "@capacitor/core";
 import { Browser } from "@capacitor/browser";
 import {
@@ -39,6 +39,15 @@ function ExternalLink({ href, children, style }) {
     >
       {children}
     </a>
+  );
+}
+
+function GuestSectionHead({ children }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+      <span style={{ width: 22, height: 3, borderRadius: 2, background: C.marigold, flexShrink: 0 }} />
+      <span style={{ fontFamily: "'Lora', serif", fontSize: 15, fontWeight: 600, color: C.charcoal }}>{children}</span>
+    </div>
   );
 }
 
@@ -109,23 +118,66 @@ export default function GuestHome({ onRequestAuth }) {
             <div style={{ position: "relative", fontFamily: "'Work Sans', sans-serif", fontSize: 12.5, color: "rgba(255,255,255,0.85)", marginBottom: 16, maxWidth: "min(260px, 100%)" }}>
               Vetted local agents nationwide across Zimbabwe for property checks, welfare visits, errands and more. Need something not listed? Ask and we will send you a price.
             </div>
+            <div style={{ position: "relative", display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 4 }}>
+              {["documents", "errand", "property"].map((id) => {
+                const s = liveServices(prices).find((x) => x.id === id);
+                if (!s) return null;
+                const short = id === "documents" ? "Documents" : id === "errand" ? "Errands" : "Property";
+                return (
+                  <button
+                    key={id}
+                    onClick={() => onRequestAuth("signup")}
+                    style={{
+                      background: "rgba(255,255,255,0.08)", border: "1.5px solid rgba(217,185,101,0.55)",
+                      borderRadius: "50%", aspectRatio: "1 / 1", color: "#fff",
+                      display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                      gap: 3, padding: "10px 6px", cursor: "pointer", fontFamily: "'Poppins', sans-serif",
+                    }}
+                  >
+                    <s.icon size={26} color={C.marigold} />
+                    <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.1 }}>{short}</span>
+                    <span style={{ fontSize: 11, color: "#BCD6C4", fontWeight: 600 }}>{priceFor(s)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ position: "relative", marginTop: 14, fontFamily: "'Poppins', sans-serif", fontSize: 12, color: "#BCD6C4", lineHeight: 1.55, textAlign: "center" }}>
+              <b style={{ color: "#fff" }}>Documents</b> cover National ID, birth certificates and passports.
+            </div>
             <button
               onClick={() => onRequestAuth("signup")}
               style={{
-                position: "relative",
-                background: C.marigold, color: "#2C2200", border: "none", borderRadius: 10,
-                padding: "11px 18px", fontFamily: "'Work Sans', sans-serif", fontWeight: 700, fontSize: 13.5,
-                cursor: "pointer", display: "flex", alignItems: "center", gap: 6,
+                position: "relative", background: "none", border: "none", color: "#fff",
+                fontFamily: "'Work Sans', sans-serif", fontWeight: 600, fontSize: 12.5,
+                textDecoration: "underline", cursor: "pointer", marginTop: 12, padding: 0,
               }}
             >
-              Create an account <ArrowRight size={15} />
+              Create a free account to book
             </button>
           </div>
 
-          {/* services + pricing, browsable without an account */}
-          <div style={{ fontFamily: "'Spectral', serif", fontSize: 15, fontWeight: 600, marginBottom: 10, color: C.charcoal }}>
-            Services & pricing
+          {/* reassurance strip, directly under the hero */}
+          <div style={{ display: "flex", gap: 8, marginBottom: 4 }}>
+            {[
+              { icon: ShieldCheck, label: "Trusted local agents" },
+              { icon: Camera, label: "Photos & a report, every job" },
+              { icon: MessageCircle, label: "WhatsApp support" },
+            ].map((t) => (
+              <div
+                key={t.label}
+                style={{
+                  flex: 1, background: C.sandCard, border: `1px solid ${C.line}`, borderRadius: 14,
+                  padding: "11px 6px 10px", textAlign: "center",
+                }}
+              >
+                <t.icon size={19} color={C.marigold} style={{ margin: "0 auto 5px", display: "block" }} />
+                <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 10.5, fontWeight: 600, lineHeight: 1.3, color: C.charcoal }}>{t.label}</div>
+              </div>
+            ))}
           </div>
+
+          {/* services + pricing, browsable without an account */}
+          <GuestSectionHead>Services &amp; pricing</GuestSectionHead>
           <div style={{ marginBottom: 20 }}>
             {liveServices(prices).map((s) => (
               <div key={s.id} style={{ background: C.sandCard, borderRadius: 14, padding: 14, marginBottom: 10, border: `1px solid ${C.line}`, display: "flex", gap: 12, alignItems: "flex-start", boxSizing: "border-box", width: "100%" }}>
@@ -146,9 +198,7 @@ export default function GuestHome({ onRequestAuth }) {
             ))}
           </div>
 
-          <div style={{ fontFamily: "'Spectral', serif", fontSize: 14, fontWeight: 600, marginBottom: 8, color: C.charcoal }}>
-            In-house specialists
-          </div>
+          <GuestSectionHead>In-house specialists</GuestSectionHead>
           <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: 10, marginBottom: 20 }}>
             {SPECIALISTS.map((s) => (
               <div key={s.id} style={{ background: C.sandCard, borderRadius: 14, padding: 14, border: `1px solid ${C.line}`, minWidth: 0, boxSizing: "border-box" }}>
@@ -160,9 +210,7 @@ export default function GuestHome({ onRequestAuth }) {
           </div>
 
           {/* how it works */}
-          <div style={{ fontFamily: "'Spectral', serif", fontSize: 15, fontWeight: 600, marginBottom: 10, color: C.charcoal }}>
-            How it works
-          </div>
+          <GuestSectionHead>How it works</GuestSectionHead>
           <div style={{ marginBottom: 22 }}>
             {STEPS.map((s) => (
               <div key={s.n} style={{ display: "flex", gap: 12, marginBottom: 12, alignItems: "flex-start" }}>

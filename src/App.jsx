@@ -31,7 +31,7 @@ export const C = {
 };
 
 export const FONTS = `
-@import url('https://fonts.googleapis.com/css2?family=Spectral:wght@500;600;700&family=Work+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Spectral:wght@500;600;700&family=Lora:wght@500;600;700&family=Poppins:wght@400;500;600;700&family=Work+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
 `;
 
 export const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
@@ -284,8 +284,41 @@ function Button({ children, onClick, variant = "primary", full, disabled }) {
 
 // ---------- Client screens ----------
 
+// Section heading in the approved Lora serif, with the small gold rule
+// used across the redesigned Home screen.
+function SectionHead({ children }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "26px 0 12px" }}>
+      <span style={{ width: 22, height: 3, borderRadius: 2, background: C.marigold, flexShrink: 0 }} />
+      <span style={{ fontFamily: "'Lora', serif", fontSize: 17, fontWeight: 600, color: C.charcoal }}>{children}</span>
+    </div>
+  );
+}
+
 function ClientHome({ requests, goto, setRole, profile, prices }) {
   const active = requests.filter((r) => !["completed", "cancelled", "refunded"].includes(r.status));
+  const services = liveServices(prices);
+  const svc = (id) => services.find((s) => s.id === id);
+  const feeFor = (id) => {
+    const live = prices && prices[id];
+    return live ? live.fee : SERVICE_FEES[id];
+  };
+  const priceFor = (id) => {
+    const fee = feeFor(id);
+    return fee != null ? "\u00A3" + Number(fee).toFixed(0) : "Get a price";
+  };
+  // The three hero circles, in the approved order: Documents first, then
+  // Errands and Property. Each one opens the existing booking flow with
+  // that service already selected (goto("new", id) sets presetService),
+  // so no booking, payment or Supabase logic changes here.
+  const heroCircles = [
+    { id: "documents", short: "Documents" },
+    { id: "errand", short: "Errands" },
+    { id: "property", short: "Property" },
+  ];
+  const latest = requests[0] || null;
+  const lastCompleted = requests.find((r) => r.status === "completed") || null;
+  const bookAgainService = lastCompleted ? svc(lastCompleted.service) : null;
   return (
     <div style={{ padding: 16 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 20 }}>
@@ -296,60 +329,144 @@ function ClientHome({ requests, goto, setRole, profile, prices }) {
         </div>
       </div>
 
+      {/* hero: three equal circles, WorldRemit-style entry to booking */}
       <div
-        onClick={() => goto("new")}
         style={{
-          background: `linear-gradient(135deg, ${C.tealDark}, ${C.teal})`, borderRadius: 16,
-          padding: "18px 16px", marginBottom: 20, cursor: "pointer", position: "relative", overflow: "hidden",
+          background: `linear-gradient(135deg, ${C.tealDark}, ${C.teal})`, borderRadius: 22,
+          padding: "24px 18px 22px", marginBottom: 16, textAlign: "center",
         }}
       >
-        <div style={{
-          position: "absolute", top: -20, right: -20, width: 90, height: 90, borderRadius: "50%",
-          background: "rgba(217,185,101,0.18)",
-        }} />
-        <div style={{
-          display: "inline-block", background: "rgba(255,255,255,0.16)", color: "#fff",
-          fontFamily: "'IBM Plex Mono', monospace", fontSize: 9.5, letterSpacing: 0.5,
-          padding: "3px 8px", borderRadius: 20, marginBottom: 8,
-        }}>
-          AGENT CONFIRMED WITHIN 2 HOURS
+        <div style={{ fontFamily: "'Lora', serif", fontSize: 24, fontWeight: 700, color: "#fff", marginBottom: 6 }}>
+          Help back home
         </div>
-        <div style={{ fontFamily: "'Spectral', serif", fontSize: 18, fontWeight: 700, color: "#fff", marginBottom: 4, maxWidth: 220 }}>
-          Don't wait. Book help for your family today.
+        <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 13.5, color: "#D6E7DB", marginBottom: 20, lineHeight: 1.55 }}>
+          Pick what you need — pick a person, pay, and track it step by step.
         </div>
-        <div style={{ fontFamily: "'Work Sans', sans-serif", fontSize: 12, color: "rgba(255,255,255,0.85)", marginBottom: 14, maxWidth: 230 }}>
-          A vetted local agent, on the ground, same day. Pay securely in the app.
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10 }}>
+          {heroCircles.map((c) => {
+            const s = svc(c.id);
+            if (!s) return null;
+            return (
+              <button
+                key={c.id}
+                onClick={() => goto("new", c.id)}
+                style={{
+                  background: "rgba(255,255,255,0.08)", border: "1.5px solid rgba(217,185,101,0.55)",
+                  borderRadius: "50%", aspectRatio: "1 / 1", color: "#fff",
+                  display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                  gap: 3, padding: "10px 6px", cursor: "pointer", fontFamily: "'Poppins', sans-serif",
+                }}
+              >
+                <s.icon size={26} color={C.marigold} />
+                <span style={{ fontSize: 13.5, fontWeight: 600, lineHeight: 1.1 }}>{c.short}</span>
+                <span style={{ fontSize: 11, color: "#BCD6C4", fontWeight: 600 }}>{priceFor(c.id)}</span>
+              </button>
+            );
+          })}
         </div>
-        <button
-          onClick={(e) => { e.stopPropagation(); goto("new"); }}
-          style={{
-            background: C.marigold, color: "#2C2200", border: "none", borderRadius: 10,
-            padding: "11px 18px", fontFamily: "'Work Sans', sans-serif", fontWeight: 700, fontSize: 13.5,
-            cursor: "pointer", display: "flex", alignItems: "center", gap: 6,
-          }}
-        >
-          Book & pay now <ArrowRight size={15} />
-        </button>
+        <div style={{ marginTop: 18, fontFamily: "'Poppins', sans-serif", fontSize: 12, color: "#BCD6C4", lineHeight: 1.55 }}>
+          <b style={{ color: "#fff" }}>Documents</b> cover National ID, birth certificates and passports.
+        </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
-        {liveServices(prices).filter((s) => s.id !== "other").map((s) => (
-          <Card key={s.id} onClick={() => goto("new", s.id)} style={{ marginBottom: 0, textAlign: "center" }}>
-            <s.icon size={20} color={C.teal} style={{ marginBottom: 6 }} />
-            <div style={{ fontFamily: "'Work Sans', sans-serif", fontWeight: 600, fontSize: 12.5, color: C.charcoal }}>{s.label}</div>
-            {s.quote && <div style={{ fontFamily: "'Work Sans', sans-serif", fontSize: 10.5, color: C.charcoalSoft, marginTop: 2 }}>Get a price</div>}
-          </Card>
+      {/* reassurance strip, directly under the hero */}
+      <div style={{ display: "flex", gap: 8, marginBottom: 4 }}>
+        {[
+          { icon: ShieldCheck, label: "Trusted local agents" },
+          { icon: Camera, label: "Photos & a report, every job" },
+          { icon: MessageCircle, label: "WhatsApp support" },
+        ].map((t) => (
+          <div
+            key={t.label}
+            style={{
+              flex: 1, background: C.sandCard, border: `1px solid ${C.line}`, borderRadius: 14,
+              padding: "11px 6px 10px", textAlign: "center",
+            }}
+          >
+            <t.icon size={19} color={C.marigold} style={{ margin: "0 auto 5px", display: "block" }} />
+            <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 10.5, fontWeight: 600, lineHeight: 1.3, color: C.charcoal }}>{t.label}</div>
+          </div>
         ))}
       </div>
 
-      {liveServices(prices).some((s) => s.id === "other") && <Card onClick={() => goto("new", "other")} style={{ marginBottom: 20, display: "flex", alignItems: "center", gap: 12, border: `1px dashed ${C.teal}` }}>
-        <Sparkles size={20} color={C.teal} style={{ flexShrink: 0 }} />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontFamily: "'Work Sans', sans-serif", fontWeight: 600, fontSize: 13, color: C.charcoal }}>Need something else?</div>
-          <div style={{ fontFamily: "'Work Sans', sans-serif", fontSize: 11.5, color: C.charcoalSoft, lineHeight: 1.4 }}>Anywhere in Zimbabwe, any job. Tell us what you need and we will send you a price.</div>
-        </div>
-        <ArrowRight size={16} color={C.teal} style={{ flexShrink: 0 }} />
-      </Card>}
+      <SectionHead>Other help</SectionHead>
+      {["family", "shopping"].map((id) => {
+        const s = svc(id);
+        if (!s) return null;
+        // Grocery packs start at £60 (website packs); the booking form
+        // itself still charges the live shopping fee plus cost of goods.
+        const price = id === "shopping" ? "\u00A360+" : priceFor(id);
+        return (
+          <div
+            key={id}
+            onClick={() => goto("new", id)}
+            style={{
+              display: "flex", gap: 12, alignItems: "center", background: C.sandCard,
+              border: `1px solid ${C.line}`, borderRadius: 16, padding: "15px 14px", marginBottom: 10,
+              cursor: "pointer", boxShadow: "0 3px 10px rgba(12,43,29,0.06)",
+            }}
+          >
+            <div style={{ width: 44, height: 44, borderRadius: 12, background: "#FDF3D7", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+              <s.icon size={21} color={C.teal} />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 600, fontSize: 15, color: C.charcoal }}>{s.label}</div>
+              <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, color: C.charcoalSoft }}>{s.blurb}</div>
+            </div>
+            <span style={{ fontWeight: 700, color: C.teal, fontSize: 13.5, background: C.tealLight, padding: "6px 10px", borderRadius: 999, whiteSpace: "nowrap" }}>{price}</span>
+            <ArrowRight size={16} color={C.charcoalSoft} style={{ flexShrink: 0 }} />
+          </div>
+        );
+      })}
+
+      {lastCompleted && (
+        <>
+          <SectionHead>Book again</SectionHead>
+          <div
+            onClick={() => goto("new", lastCompleted.service)}
+            style={{
+              display: "flex", gap: 12, alignItems: "center", background: C.tealDark,
+              borderRadius: 18, padding: "16px 14px", color: "#fff", cursor: "pointer",
+              boxShadow: "0 10px 24px rgba(12,43,29,0.22)",
+            }}
+          >
+            <div style={{ width: 46, height: 46, borderRadius: "50%", background: C.marigold, color: "#231A00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+              {bookAgainService ? <bookAgainService.icon size={22} /> : <CheckCircle2 size={22} />}
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontFamily: "'Poppins', sans-serif", fontWeight: 600, fontSize: 14 }}>
+                {bookAgainService ? bookAgainService.label : lastCompleted.service} — {lastCompleted.city || "Zimbabwe"}
+              </div>
+              <div style={{ fontFamily: "'Poppins', sans-serif", fontSize: 12, color: "#BCD6C4", lineHeight: 1.4 }}>{lastCompleted.title}</div>
+            </div>
+            <div style={{ textAlign: "right", flexShrink: 0 }}>
+              <div style={{ color: C.marigold, fontWeight: 700, fontSize: 16 }}>
+                {lastCompleted.fee ? gbp(lastCompleted.fee) : priceFor(lastCompleted.service)}
+              </div>
+              <span style={{ fontSize: 11, fontWeight: 700, color: "#231A00", background: C.marigold, padding: "6px 9px", borderRadius: 999, display: "inline-block", marginTop: 5 }}>BOOK AGAIN</span>
+            </div>
+          </div>
+        </>
+      )}
+
+      {latest && (
+        <>
+          <SectionHead>Latest</SectionHead>
+          <Card
+            onClick={() => goto(latest.status === "awaiting_transfer" || latest.status === "payment_review" ? "payinfo" : "detail", latest.id)}
+            style={{ display: "flex", gap: 12, alignItems: "center", boxShadow: "0 3px 10px rgba(12,43,29,0.06)" }}
+          >
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10.5, color: C.charcoalSoft }}>{latest.id}</div>
+              <div style={{ fontFamily: "'Work Sans', sans-serif", fontWeight: 600, fontSize: 13.5, color: C.charcoal, marginTop: 2 }}>{latest.title}</div>
+              <div style={{ fontFamily: "'Work Sans', sans-serif", fontSize: 11.5, color: C.charcoalSoft, marginTop: 2 }}>
+                {latest.city}, {latest.country}
+              </div>
+            </div>
+            <StatusPill status={latest.status} />
+          </Card>
+        </>
+      )}
 
       <div style={{ fontFamily: "'Spectral', serif", fontSize: 14, fontWeight: 600, marginBottom: 8, color: C.charcoal }}>
         In-house specialists
