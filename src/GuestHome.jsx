@@ -61,6 +61,7 @@ export default function GuestHome({ onRequestAuth }) {
     return fee != null ? "£" + Number(fee).toFixed(0) : "";
   };
   const noteFor = (s) => {
+    if (!s.quote) return "Service fee in pounds. Any extra costs are agreed with you before the job goes ahead. We cover all of Zimbabwe.";
     const live = prices && prices[s.id];
     return live ? live.note : SERVICE_FEE_NOTES[s.id];
   };
@@ -116,7 +117,7 @@ export default function GuestHome({ onRequestAuth }) {
               On-the-ground help for family back home, you can trust.
             </div>
             <div style={{ position: "relative", fontFamily: "'Work Sans', sans-serif", fontSize: 12.5, color: "rgba(255,255,255,0.85)", marginBottom: 16, maxWidth: "min(260px, 100%)" }}>
-              Vetted local agents nationwide across Zimbabwe for property checks, welfare visits, errands and more. Need something not listed? Ask and we will send you a price.
+              Vetted local agents, all over Zimbabwe, for property checks, welfare visits, errands and more. Fixed price help is a service fee in pounds, and any extra costs are agreed with you before the job goes ahead. Need something not listed? Ask and we will send you a price.
             </div>
             <div style={{ position: "relative", display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, marginBottom: 4 }}>
               {["documents", "errand", "property"].map((id) => {

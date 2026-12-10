@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { supabase } from "./supabaseClient";
+import { referralCodeFromName } from "./booking/referrals";
 
 const C = {
   teal: "#4E6E49",
@@ -41,10 +42,25 @@ export default function AuthScreen({ onAuthed, initialMode, onBack }) {
         if (signUpError) throw signUpError;
         const user = data.user;
         if (user) {
-          const { error: profileError } = await supabase.from("profiles").insert({
-            // Everyone who signs up here is a client. Agents are added by the admin.
-            id: user.id, full_name: fullName, email, phone, role: "client",
-          });
+          let profileError = null;
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            const code = referralCodeFromName(fullName);
+            const withCode = await supabase.from("profiles").insert({
+              // Everyone who signs up here is a client. Agents are added by the admin.
+              id: user.id, full_name: fullName, email, phone, role: "client", referral_code: code,
+            });
+            profileError = withCode.error;
+            if (!profileError) break;
+            const msg = profileError.message || "";
+            if (/referral_code/i.test(msg) && /duplicate|unique/i.test(msg)) continue;
+            if (/referral_code|schema cache|column/i.test(msg)) {
+              const plain = await supabase.from("profiles").insert({
+                id: user.id, full_name: fullName, email, phone, role: "client",
+              });
+              profileError = plain.error;
+            }
+            break;
+          }
           if (profileError) throw profileError;
         }
         if (data.session) {

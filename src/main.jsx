@@ -7,6 +7,9 @@ import { supabase } from "./supabaseClient";
 import { ErrorBoundary } from "./ErrorBoundary.jsx";
 
 function Root() {
+  const previewKind = import.meta.env.DEV && typeof window !== "undefined"
+    ? new URLSearchParams(window.location.search).get("preview")
+    : null;
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState(null);
   const [profile, setProfile] = useState(null);
@@ -52,6 +55,20 @@ function Root() {
     setSession(null);
     setProfile(null);
   };
+
+  if (previewKind) {
+    const profile = previewKind === "new"
+      ? { id: "preview-new", role: "client", full_name: "Tendai Ncube", email: "tendai@example.com", phone: "+44 7700 900111", referral_code: "TENDAI27" }
+      : { id: "preview-client", role: "client", full_name: "Rudo Moyo", email: "rudo@example.com", phone: "+44 7700 900123", referral_code: "RUDO42" };
+    return (
+      <App
+        profile={profile}
+        onSignOut={() => { window.location.href = "/"; }}
+        preview
+        previewKind={previewKind}
+      />
+    );
+  }
 
   if (loading) {
     return (
