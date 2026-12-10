@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-import App from "./App.jsx";
+import App, { DEMO_PROFILE } from "./App.jsx";
 import AuthScreen from "./AuthScreen.jsx";
 import GuestHome from "./GuestHome.jsx";
 import { supabase } from "./supabaseClient";
@@ -52,6 +52,17 @@ function Root() {
     setSession(null);
     setProfile(null);
   };
+
+  const demoRequested = new URLSearchParams(window.location.search).get("demo") === "1";
+  if (demoRequested) {
+    return (
+      <App
+        profile={DEMO_PROFILE}
+        demo
+        onSignOut={() => { window.location.assign("/"); }}
+      />
+    );
+  }
 
   if (loading) {
     return (
