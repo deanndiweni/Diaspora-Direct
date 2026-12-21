@@ -10,10 +10,12 @@ export default async function handler(req, res) {
     if (!ctx) return;
 
     if (req.method === "GET") {
-      const { data } = await ctx.admin.from("whatsapp_settings").select("auto_reply_enabled, updated_at").eq("id", 1).maybeSingle();
+      const { data } = await ctx.admin.from("whatsapp_settings").select("auto_reply_enabled, followups_enabled, updated_at").eq("id", 1).maybeSingle();
       res.status(200).json({
         autoReplyEnabled: Boolean(data && data.auto_reply_enabled),
+        followupsEnabled: Boolean(data && data.followups_enabled),
         envEnabled: autoReplyEnvEnabled(),
+        followupsEnvEnabled: process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED === "true",
       });
       return;
     }
@@ -23,10 +25,12 @@ export default async function handler(req, res) {
       return;
     }
 
-    if (typeof req.body?.autoReplyEnabled === "boolean") {
+    if (typeof req.body?.autoReplyEnabled === "boolean" || typeof req.body?.followupsEnabled === "boolean") {
+      const { data: current } = await ctx.admin.from("whatsapp_settings").select("auto_reply_enabled, followups_enabled").eq("id", 1).maybeSingle();
       const { error } = await ctx.admin.from("whatsapp_settings").upsert({
         id: 1,
-        auto_reply_enabled: req.body.autoReplyEnabled,
+        auto_reply_enabled: typeof req.body?.autoReplyEnabled === "boolean" ? req.body.autoReplyEnabled : Boolean(current && current.auto_reply_enabled),
+        followups_enabled: typeof req.body?.followupsEnabled === "boolean" ? req.body.followupsEnabled : Boolean(current && current.followups_enabled),
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
@@ -42,11 +46,13 @@ export default async function handler(req, res) {
       else await resumeThread(ctx.admin, phone);
     }
 
-    const { data } = await ctx.admin.from("whatsapp_settings").select("auto_reply_enabled").eq("id", 1).maybeSingle();
+    const { data } = await ctx.admin.from("whatsapp_settings").select("auto_reply_enabled, followups_enabled").eq("id", 1).maybeSingle();
     res.status(200).json({
       ok: true,
       autoReplyEnabled: Boolean(data && data.auto_reply_enabled),
+      followupsEnabled: Boolean(data && data.followups_enabled),
       envEnabled: autoReplyEnvEnabled(),
+      followupsEnvEnabled: process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED === "true",
     });
   } catch (e) {
     console.error("WhatsApp settings failed", e);

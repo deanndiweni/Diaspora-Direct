@@ -15,6 +15,12 @@ import {
   sanitizeWhatsAppCopy,
   extractEnquiryDetails,
 } from "../api/_lib/whatsapp-enquiry.js";
+import {
+  followupCopy,
+  followupsEnvEnabled,
+  preferredChannel,
+} from "../api/_lib/contact.js";
+import { emailConfigured } from "../api/_lib/email.js";
 
 const originalEnv = { ...process.env };
 
@@ -24,6 +30,8 @@ beforeEach(() => {
   delete process.env.TELNYX_API_KEY;
   delete process.env.TELNYX_WHATSAPP_NUMBER;
   delete process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED;
+  delete process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED;
+  delete process.env.RESEND_API_KEY;
 });
 
 afterEach(() => {
@@ -116,5 +124,41 @@ describe("WhatsApp enquiry replies", () => {
 
   it("strips dash punctuation from generated copy", () => {
     assert.equal(sanitizeWhatsAppCopy("Hello — we can help - today"), "Hello we can help, today");
+  });
+});
+
+describe("Client contact and follow ups", () => {
+  it("falls back to email when the client has no phone number", () => {
+    assert.equal(preferredChannel({ email: "sarah@example.com", phone: "" }), "email");
+    process.env.TELNYX_WHATSAPP_ENABLED = "true";
+    process.env.TELNYX_API_KEY = "test-key";
+    process.env.TELNYX_WHATSAPP_NUMBER = "+447778392915";
+    assert.equal(preferredChannel({ email: "sarah@example.com", phone: "07700900123" }), "whatsapp");
+    assert.equal(preferredChannel({ email: "sarah@example.com", phone: "07700900123" }, "email"), "email");
+  });
+
+  it("keeps automated follow ups off by default", () => {
+    assert.equal(followupsEnvEnabled(), false);
+    process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED = "true";
+    assert.equal(followupsEnvEnabled(), true);
+  });
+
+  it("writes warm follow up copy in GBP without dash punctuation", () => {
+    const unpaid = followupCopy("unpaid_request", {
+      clientName: "Sarah Jones",
+      request: { title: "Welfare visit", payment_ref: "DD-A1B2C3", fee: 45 },
+    });
+    assert.match(unpaid, /£45\.00/);
+    assert.match(unpaid, /Sarah/);
+    assert.equal(/[–—]| - /.test(unpaid), false);
+    const checkin = followupCopy("completed_checkin", {
+      clientName: "Sarah Jones",
+      request: { title: "Welfare visit", payment_ref: "DD-A1B2C3" },
+    });
+    assert.match(checkin, /Zimbabwe/);
+  });
+
+  it("treats email as unconfigured when RESEND_API_KEY is missing", () => {
+    assert.equal(emailConfigured(), false);
   });
 });

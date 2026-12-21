@@ -303,6 +303,7 @@ export async function lastInboundAt(admin, phone) {
 export async function persistWhatsAppMessage(admin, row) {
   if (!admin) return { skipped: "no database" };
   const record = {
+    channel: "whatsapp",
     ...row,
     updated_at: new Date().toISOString(),
   };
