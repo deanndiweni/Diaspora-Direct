@@ -2,6 +2,7 @@
 // endpoints by Vercel because the folder name starts with an underscore.
 import { createClient } from "@supabase/supabase-js";
 import { pushToProfiles, pushToAdmins, pushToAgent, pushToApprovedAgents } from "./push.js";
+import { sendOrderWhatsApp } from "./telnyx.js";
 
 export { pushToProfiles, pushToAdmins, pushToAgent, pushToApprovedAgents };
 
@@ -147,6 +148,7 @@ export async function markRequestPaid(admin, requestId, { method, stripeSessionI
     `New paid request ${ref} (${method || "payment"})`,
     `${client.full_name || "A client"} paid ${money(request.fee)} by ${method || "payment"} for "${request.title}" in ${request.city || "Zimbabwe"}.\n\nIt is now in the agent queue.`
   );
+  await sendOrderWhatsApp(admin, request, "paid");
   return { request };
 }
 
@@ -156,6 +158,17 @@ export async function notifyStatusChange(admin, request, oldStatus) {
   const ref = request.payment_ref || "your booking";
   const hi = `Hi ${firstName(client.full_name)},\n\n`;
   await pushForStatus(admin, request, oldStatus);
+  const whatsappKind = {
+    quote_requested: "quote_requested",
+    awaiting_transfer: "awaiting_transfer",
+    quoted: ["pending_payment", "awaiting_transfer"].includes(oldStatus) ? "" : "quoted",
+    assigned: "assigned",
+    in_progress: "in_progress",
+    completed: "completed",
+    cancelled: "cancelled",
+    refunded: "refunded",
+  }[request.status];
+  if (whatsappKind) await sendOrderWhatsApp(admin, request, whatsappKind);
   if (request.status === "assigned") {
     await sendEmail({
       to: client.email,
