@@ -1,7 +1,7 @@
 {
   "crons": [
     {
-      "path": "/api/cron-followups",
+      "path": "/api/admin-whatsapp?action=followups",
       "schedule": "0 9 * * *"
     }
   ]

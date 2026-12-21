@@ -15,7 +15,7 @@ Add these in Vercel. Never commit real keys.
 | `TELNYX_WHATSAPP_ENABLED` | Set to `true` to allow outbound WhatsApp. Any other value is a safe no op |
 | `TELNYX_WHATSAPP_AUTO_REPLY_ENABLED` | Set to `true` to allow enquiry auto replies. Defaults to off |
 | `TELNYX_WHATSAPP_FOLLOWUPS_ENABLED` | Set to `true` to allow automated follow ups. Defaults to off |
-| `CRON_SECRET` | Shared secret for `/api/cron-followups` |
+| `CRON_SECRET` | Shared secret for `/api/admin-whatsapp?action=followups` |
 | `RESEND_API_KEY` | Existing email sending. Follow ups and contact fall back to email when a client has no phone |
 | `EMAIL_FROM` | From address, default `Diaspora Direct <hello@diaspora-direct.com>` |
 | `TELNYX_WHATSAPP_TEMPLATE_NAME` | Optional approved utility template for updates outside the 24 hour window |
@@ -64,7 +64,7 @@ A conversation pauses when Dean replies from the WhatsApp Business app, when an 
 
 Admins can contact a client from the client or request screen by WhatsApp or email. If the client has no phone number, email is selected automatically.
 
-Automated follow ups run from `GET` or `POST /api/cron-followups` and need `Authorization: Bearer CRON_SECRET`. Vercel Cron is set to call this once a day. Follow ups send only when `TELNYX_WHATSAPP_FOLLOWUPS_ENABLED=true` and the admin follow ups toggle is on. They cover unanswered enquiries, unpaid requests, and completed errands, and they skip paused conversations and recent duplicates.
+Admin WhatsApp send, settings, and client contact all go through `/api/admin-whatsapp`. Automated follow ups run from `GET` or `POST /api/admin-whatsapp?action=followups` and need `Authorization: Bearer CRON_SECRET`. Vercel Cron is set to call this once a day. Follow ups send only when `TELNYX_WHATSAPP_FOLLOWUPS_ENABLED=true` and the admin follow ups toggle is on. They cover unanswered enquiries, unpaid requests, and completed errands, and they skip paused conversations and recent duplicates.
 
 ## Suggested utility template
 
