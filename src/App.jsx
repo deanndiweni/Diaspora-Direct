@@ -2135,9 +2135,58 @@ function whatsappTime(value) {
   return new Date(value).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+function whatsappPhoneKey(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const digits = raw.replace(/\D/g, "");
+  if (raw.startsWith("+") && digits.length >= 8) return `+${digits}`;
+  if (digits.startsWith("00")) {
+    const rest = digits.slice(2);
+    return rest.length >= 8 ? `+${rest}` : "";
+  }
+  if (digits.startsWith("0") && digits.length === 11) return `+44${digits.slice(1)}`;
+  if (digits.length >= 8) return `+${digits}`;
+  return "";
+}
+
+function whatsappPeerNumber(message) {
+  if (!message) return "";
+  if (message.channel === "email") return message.email_to || message.to_number || "";
+  return message.direction === "inbound" ? (message.from_number || "") : (message.to_number || "");
+}
+
+function openAdminWhatsApp(goto, message) {
+  if (message?.request_id) {
+    goto("adminRequest", message.request_id);
+    return;
+  }
+  if (message?.client_id) {
+    goto("clientPanel", message.client_id);
+    return;
+  }
+  const phone = whatsappPhoneKey(whatsappPeerNumber(message));
+  if (phone) goto("whatsappThread", phone);
+}
+
+function AdminWhatsAppConversation({ phone, goto }) {
+  const e164 = whatsappPhoneKey(phone) || phone;
+  return (
+    <div>
+      <TopBar title={e164 || "WhatsApp"} onBack={() => goto("home")} />
+      <div style={{ padding: 16 }}>
+        <div style={{ ...smallText, marginBottom: 10, lineHeight: 1.45 }}>
+          New WhatsApp enquiry. This number is not linked to a client or request yet.
+        </div>
+        <AdminWhatsAppThread phone={e164} title="WhatsApp conversation" />
+      </div>
+    </div>
+  );
+}
+
 function AdminWhatsAppPanel({ goto }) {
   const [settings, setSettings] = useState({ autoReplyEnabled: false, followupsEnabled: false, envEnabled: false, followupsEnvEnabled: false });
   const [messages, setMessages] = useState([]);
+  const [threads, setThreads] = useState([]);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -2148,10 +2197,21 @@ function AdminWhatsAppPanel({ goto }) {
     } catch (e) {
       setSettings({ autoReplyEnabled: false, followupsEnabled: false, envEnabled: false, followupsEnvEnabled: false });
     }
-    const { data } = await supabase.from("whatsapp_messages").select("*").order("created_at", { ascending: false }).limit(12);
+    const [{ data, error }, { data: threadRows, error: threadError }] = await Promise.all([
+      supabase.from("whatsapp_messages").select("*").order("created_at", { ascending: false }).limit(20),
+      supabase.from("whatsapp_threads").select("*").order("updated_at", { ascending: false }).limit(20),
+    ]);
+    if (error || threadError) {
+      setErr((error || threadError).message || "We could not load WhatsApp messages.");
+    }
     setMessages(data || []);
+    setThreads(threadRows || []);
   };
-  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    load();
+    const intervalId = setInterval(() => { if (document.visibilityState === "visible") load(); }, 20000);
+    return () => clearInterval(intervalId);
+  }, []);
 
   const toggle = async () => {
     setBusy(true); setErr("");
@@ -2193,15 +2253,47 @@ function AdminWhatsAppPanel({ goto }) {
         }} disabled={busy}>{settings.followupsEnabled ? "Turn off" : "Turn on"}</Button>
       </div>
       {err && <div role="alert" style={{ ...smallText, color: C.alert, marginBottom: 8 }}>{err}</div>}
-      {messages.length === 0 && <div style={smallText}>No WhatsApp messages stored yet.</div>}
-      {messages.map((m) => (
+      {threads.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ ...smallText, color: C.charcoal, fontWeight: 600, marginBottom: 4 }}>Conversations</div>
+          {threads.map((thread) => {
+            const unlinked = !thread.client_id && !thread.request_id;
+            return (
+              <div
+                key={thread.phone_e164}
+                onClick={() => {
+                  if (thread.request_id) goto("adminRequest", thread.request_id);
+                  else if (thread.client_id) goto("clientPanel", thread.client_id);
+                  else goto("whatsappThread", thread.phone_e164);
+                }}
+                style={{ padding: "8px 0", borderTop: `1px solid ${C.line}`, cursor: "pointer" }}
+              >
+                <div style={{ ...smallText, color: C.charcoal }}>
+                  {thread.phone_e164}
+                  {unlinked ? " · New enquiry" : ""}
+                  {thread.auto_reply_paused ? " · paused" : ""}
+                </div>
+                <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.charcoalSoft, marginTop: 2 }}>
+                  {thread.last_inbound_at ? `Last inbound ${whatsappTime(thread.last_inbound_at)}` : "No inbound message yet"}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {messages.length === 0 && threads.length === 0 && <div style={smallText}>No WhatsApp messages stored yet.</div>}
+      {messages.map((m) => {
+        const canOpen = Boolean(m.request_id || m.client_id || whatsappPhoneKey(whatsappPeerNumber(m)));
+        const unlinked = !m.client_id && !m.request_id;
+        return (
         <div
           key={m.id}
-          onClick={() => { if (m.request_id) goto("adminRequest", m.request_id); }}
-          style={{ padding: "8px 0", borderTop: `1px solid ${C.line}`, cursor: m.request_id ? "pointer" : "default" }}
+          onClick={() => { if (canOpen) openAdminWhatsApp(goto, m); }}
+          style={{ padding: "8px 0", borderTop: `1px solid ${C.line}`, cursor: canOpen ? "pointer" : "default" }}
         >
           <div style={{ ...smallText, color: C.charcoal }}>
             {m.channel === "email" ? "Email" : "WhatsApp"} · {m.direction === "inbound" ? "From" : "To"} {m.channel === "email" ? (m.email_to || m.to_number) : (m.direction === "inbound" ? m.from_number : m.to_number)}
+            {unlinked && m.channel !== "email" ? " · New enquiry" : ""}
             {m.origin === "auto_reply" ? " · auto reply" : ""}
             {m.origin === "followup" ? " · follow up" : ""}
             {m.origin === "whatsapp_business_app" ? " · Business app" : ""}
@@ -2209,7 +2301,8 @@ function AdminWhatsAppPanel({ goto }) {
           <div style={{ fontFamily: "'Work Sans', sans-serif", fontSize: 12.5, color: C.charcoal }}>{m.body}</div>
           <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.charcoalSoft, marginTop: 2 }}>{whatsappTime(m.created_at)}{m.status ? ` · ${m.status}` : ""}</div>
         </div>
-      ))}
+        );
+      })}
     </Card>
   );
 }
@@ -2303,19 +2396,19 @@ function AdminWhatsAppThread({ phone, clientId, requestId, email, title }) {
 
   const load = async () => {
     if (!e164 && !clientId && !requestId) { setMsgs([]); return; }
-    let query = supabase.from("whatsapp_messages").select("*").order("created_at", { ascending: true }).limit(80);
-    if (requestId && clientId) query = query.or(`request_id.eq.${requestId},client_id.eq.${clientId}`);
-    else if (requestId) query = query.eq("request_id", requestId);
-    else if (clientId) query = query.eq("client_id", clientId);
-    const { data } = await query;
-    setMsgs(data || []);
-    if (e164) {
-      const digits = e164.replace(/\D/g, "");
-      const key = e164.startsWith("+") ? e164 : (digits ? `+${digits}` : "");
-      if (key) {
-        const { data: row } = await supabase.from("whatsapp_threads").select("*").eq("phone_e164", key).maybeSingle();
-        setThread(row || null);
-      }
+    const key = whatsappPhoneKey(e164);
+    const { data, error } = await supabase.from("whatsapp_messages").select("*").order("created_at", { ascending: false }).limit(200);
+    if (error) setErr(error.message || "We could not load this WhatsApp conversation.");
+    const rows = (data || []).filter((m) => {
+      if (requestId && m.request_id === requestId) return true;
+      if (clientId && m.client_id === clientId) return true;
+      if (key && (whatsappPhoneKey(m.from_number) === key || whatsappPhoneKey(m.to_number) === key)) return true;
+      return false;
+    }).reverse();
+    setMsgs(rows);
+    if (key) {
+      const { data: row } = await supabase.from("whatsapp_threads").select("*").eq("phone_e164", key).maybeSingle();
+      setThread(row || null);
     }
   };
   useEffect(() => { load(); }, [phone, clientId, requestId]);
@@ -2740,6 +2833,7 @@ if (error || !data) { setBanner({ kind: "warn", text: (error && error.message) |
     if (screen === "clientPanel" && selectedId) body = <AdminClientPanel clientId={selectedId} goto={goto} />;
     else if (screen === "agentPanel" && selectedId) body = <AdminAgentPanel agentId={selectedId} goto={goto} />;
     else if (screen === "adminRequest" && selectedId) body = <AdminRequestPanel requestId={selectedId} goto={goto} adminId={profile.id} />;
+    else if (screen === "whatsappThread" && selectedId) body = <AdminWhatsAppConversation phone={selectedId} goto={goto} />;
     else if (screen === "profile") body = <ClientProfile setRole={handleSwitchRole} profile={profile} />;
     else body = <AdminHome goto={goto} setRole={handleSwitchRole} />;
   }
@@ -2817,7 +2911,7 @@ const tabs = role === "client" ? clientTabs : role === "admin" ? adminTabs : age
         {/* bottom tabs */}
         <div style={{ display: "flex", borderTop: `1px solid ${C.line}`, background: "#fff", position: "sticky", bottom: 0, zIndex: 10, paddingBottom: "env(safe-area-inset-bottom)" }}>
           {tabs.map((t) => {
-            const active = screen === t.id || (t.id === "home" && !["new", "detail", "requests", "profile", "task", "earnings", "clientPanel", "agentPanel", "adminRequest"].includes(screen));
+            const active = screen === t.id || (t.id === "home" && !["new", "detail", "requests", "profile", "task", "earnings", "clientPanel", "agentPanel", "adminRequest", "whatsappThread"].includes(screen));
             return (
               <button
                 key={t.id}

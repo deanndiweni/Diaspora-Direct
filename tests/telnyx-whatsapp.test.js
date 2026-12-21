@@ -8,6 +8,9 @@ import {
   verifyTelnyxSignature,
   whatsappConfigured,
   paymentRefFromText,
+  sendWhatsAppText,
+  sendWhatsAppTemplate,
+  messagingProfileId,
 } from "../api/_lib/telnyx.js";
 import {
   autoReplyEnvEnabled,
@@ -31,6 +34,7 @@ beforeEach(() => {
   delete process.env.TELNYX_WHATSAPP_ENABLED;
   delete process.env.TELNYX_API_KEY;
   delete process.env.TELNYX_WHATSAPP_NUMBER;
+  delete process.env.TELNYX_MESSAGING_PROFILE_ID;
   delete process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED;
   delete process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED;
   delete process.env.RESEND_API_KEY;
@@ -76,6 +80,56 @@ describe("Telnyx WhatsApp helpers", () => {
     assert.match(text, /£45\.00/);
     assert.match(text, /Sarah/);
     assert.equal(/[–—]| - /.test(text), false);
+  });
+
+  it("includes a trimmed messaging profile id on coexistence WhatsApp sends", async () => {
+    process.env.TELNYX_WHATSAPP_ENABLED = "true";
+    process.env.TELNYX_API_KEY = "test-key";
+    process.env.TELNYX_WHATSAPP_NUMBER = "+447778392915";
+    process.env.TELNYX_MESSAGING_PROFILE_ID = "  profile-abc  ";
+    assert.equal(messagingProfileId(), "profile-abc");
+
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      calls.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, json: async () => ({ data: { id: "msg-1" } }) };
+    };
+    try {
+      await sendWhatsAppText({ to: "+447426097793", text: "Hello" });
+      await sendWhatsAppTemplate({ to: "+447426097793", name: "order_update" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, "https://api.telnyx.com/v2/messages/whatsapp");
+    assert.equal(calls[0].body.messaging_profile_id, "profile-abc");
+    assert.equal(calls[0].body.from, "+447778392915");
+    assert.equal(calls[1].body.messaging_profile_id, "profile-abc");
+    assert.equal(calls[1].body.whatsapp_message.type, "template");
+  });
+
+  it("omits messaging_profile_id when the profile env var is empty", async () => {
+    process.env.TELNYX_WHATSAPP_ENABLED = "true";
+    process.env.TELNYX_API_KEY = "test-key";
+    process.env.TELNYX_WHATSAPP_NUMBER = "+447778392915";
+    process.env.TELNYX_MESSAGING_PROFILE_ID = "   ";
+    assert.equal(messagingProfileId(), "");
+
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      calls.push(JSON.parse(opts.body));
+      return { ok: true, json: async () => ({ data: { id: "msg-2" } }) };
+    };
+    try {
+      await sendWhatsAppText({ to: "+447426097793", text: "Hello" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    assert.equal(Object.prototype.hasOwnProperty.call(calls[0], "messaging_profile_id"), false);
   });
 
   it("verifies a valid Telnyx Ed25519 signature and rejects a bad one", () => {

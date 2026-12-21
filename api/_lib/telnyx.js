@@ -24,6 +24,19 @@ export function whatsappFromNumber() {
   return toE164(process.env.TELNYX_WHATSAPP_NUMBER || "") || process.env.TELNYX_WHATSAPP_NUMBER || "";
 }
 
+// WhatsApp Business App coexistence numbers are not owned by Telnyx, so
+// Telnyx cannot resolve the messaging profile from `from` alone. Without
+// messaging_profile_id those sends fail with 400 / 10004 Invalid source number.
+export function messagingProfileId() {
+  return String(process.env.TELNYX_MESSAGING_PROFILE_ID || "").trim();
+}
+
+function withMessagingProfile(body) {
+  const profileId = messagingProfileId();
+  if (profileId) body.messaging_profile_id = profileId;
+  return body;
+}
+
 export function appPublicUrl() {
   return (process.env.APP_PUBLIC_URL || "https://app.diaspora-direct.com").replace(/\/$/, "");
 }
@@ -216,7 +229,7 @@ export async function sendWhatsAppText({ to, text }) {
   }
   const dest = toE164(to);
   if (!dest || !text) return { skipped: "missing recipient or text" };
-  const json = await telnyxPost({
+  const json = await telnyxPost(withMessagingProfile({
     from: whatsappFromNumber(),
     to: dest,
     webhook_url: webhookUrl(),
@@ -224,7 +237,7 @@ export async function sendWhatsAppText({ to, text }) {
       type: "text",
       text: { body: String(text).slice(0, 4096), preview_url: false },
     },
-  });
+  }));
   return { sent: true, id: json?.data?.id || null, data: json?.data || null };
 }
 
@@ -246,12 +259,12 @@ export async function sendWhatsAppTemplate({ to, name, language, components, tem
         },
         components: components || [],
       };
-  const json = await telnyxPost({
+  const json = await telnyxPost(withMessagingProfile({
     from: whatsappFromNumber(),
     to: dest,
     webhook_url: webhookUrl(),
     whatsapp_message: { type: "template", template },
-  });
+  }));
   return { sent: true, id: json?.data?.id || null, data: json?.data || null };
 }
 
