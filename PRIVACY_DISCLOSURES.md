@@ -6,7 +6,7 @@ This document is an engineering inventory, not legal advice. Confirm it against 
 
 - Account identifiers: name, email address, Supabase user ID, and role. Phone number is optional at sign-up and can be added or removed later from Profile; it's only used to share with the matched agent for WhatsApp contact
 - Browsing the app (services, pricing, specialists, how it works) requires no account and collects nothing
-- User content: service requests, descriptions, city/country, and messages
+- User content: service requests, descriptions, city/country, in-app messages, and WhatsApp messages sent to or from the Diaspora Direct business number
 - Purchase information: request fee, payment method/status, Stripe Checkout session metadata, and request ID
 - Operational data: assigned agent, request status, timestamps, completion and payout information
 
@@ -23,7 +23,7 @@ This document is an engineering inventory, not legal advice. Confirm it against 
 - Supabase: authentication, database, and potentially storage
 - Stripe: payment processing
 - Vercel: web hosting and serverless API hosting
-- WhatsApp (Meta): client and agent phone numbers are handed to wa.me deep links so the two parties can message each other directly; Diaspora Direct does not see the content of those messages
+- WhatsApp (Meta) and Telnyx: clients can message the Diaspora Direct WhatsApp Business number. The app stores those WhatsApp messages, delivery status, and automated order updates so the admin team can follow the conversation. Agents still send job photos to the same business number.
 
 ## Tracking and analytics
 

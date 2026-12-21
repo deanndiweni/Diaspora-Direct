@@ -1557,7 +1557,8 @@ return (
 <div>
 <TopBar title="Admin" />
 <div style={{ padding: 16 }}>
-<div style={{ ...sectionTitle, marginTop: 0 }}>Prices to send ({quotesToSend.length})</div>
+<AdminWhatsAppPanel goto={goto} />
+<div style={sectionTitle}>Prices to send ({quotesToSend.length})</div>
 {!loading && quotesToSend.length === 0 && (
 <div style={{ ...smallText, marginBottom: 12 }}>No custom requests waiting for a price.</div>
 )}
@@ -1774,6 +1775,8 @@ function AdminClientPanel({ clientId, goto }) {
         {requests.map((r) => (
           <AdminRequestRow key={r.id} request={r} agentOptions={agentOptions} onUpdated={handleUpdated} />
         ))}
+        {profile && <AdminContactClient client={profile} />}
+        {profile && <AdminWhatsAppThread phone={profile.phone} clientId={profile.id} email={profile.email} title="WhatsApp and email with this client" />}
       </div>
     </div>
   );
@@ -1873,6 +1876,16 @@ function AdminAgentPanel({ agentId, goto }) {
       </div>
     </div>
   );
+}
+
+async function authedGet(path) {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  if (!token) throw new Error("Please sign in again.");
+  const resp = await fetch(apiUrl(path), { headers: { Authorization: `Bearer ${token}` } });
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(json.error || "Something went wrong. Please try again.");
+  return json;
 }
 
 async function authedPost(path, body) {
@@ -2111,8 +2124,266 @@ function AdminRequestPanel({ requestId, goto, adminId }) {
         <AdminRequestRow key={request.id + request.status} request={request} agentOptions={agentOptions} onUpdated={(r) => setRequest(r)} />
         <AdminThread requestId={request.id} thread="client" title="Messages with the client" adminId={adminId} />
         <AdminThread requestId={request.id} thread="agent" title="Messages with the agent" adminId={adminId} />
+        {client && <AdminContactClient client={{ ...client, id: request.client_id }} request={request} />}
+        <AdminWhatsAppThread phone={client?.phone} clientId={request.client_id} requestId={request.id} email={client?.email} title="WhatsApp and email with the client" />
       </div>
     </div>
+  );
+}
+
+function whatsappTime(value) {
+  return new Date(value).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function AdminWhatsAppPanel({ goto }) {
+  const [settings, setSettings] = useState({ autoReplyEnabled: false, followupsEnabled: false, envEnabled: false, followupsEnvEnabled: false });
+  const [messages, setMessages] = useState([]);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    try {
+      const json = await authedGet("/api/admin-whatsapp-settings");
+      setSettings(json);
+    } catch (e) {
+      setSettings({ autoReplyEnabled: false, followupsEnabled: false, envEnabled: false, followupsEnvEnabled: false });
+    }
+    const { data } = await supabase.from("whatsapp_messages").select("*").order("created_at", { ascending: false }).limit(12);
+    setMessages(data || []);
+  };
+  useEffect(() => { load(); }, []);
+
+  const toggle = async () => {
+    setBusy(true); setErr("");
+    try {
+      const json = await authedPost("/api/admin-whatsapp-settings", { autoReplyEnabled: !settings.autoReplyEnabled });
+      setSettings(json);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <div style={{ fontFamily: "'Spectral', serif", fontSize: 15, fontWeight: 700, color: C.charcoal, marginBottom: 6 }}>WhatsApp</div>
+      <div style={{ ...smallText, marginBottom: 8, lineHeight: 1.45 }}>
+        Automatic enquiry replies stay off until you turn them on. A reply from the WhatsApp Business app pauses the bot on that conversation.
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+        <div style={{ ...smallText, color: C.charcoal }}>
+          Auto replies: {settings.autoReplyEnabled ? "on" : "off"}
+          {!settings.envEnabled ? " (server switch is off)" : ""}
+        </div>
+        <Button variant="secondary" onClick={toggle} disabled={busy}>{settings.autoReplyEnabled ? "Turn off" : "Turn on"}</Button>
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+        <div style={{ ...smallText, color: C.charcoal }}>
+          Follow ups: {settings.followupsEnabled ? "on" : "off"}
+          {!settings.followupsEnvEnabled ? " (server switch is off)" : ""}
+        </div>
+        <Button variant="secondary" onClick={async () => {
+          setBusy(true); setErr("");
+          try {
+            const json = await authedPost("/api/admin-whatsapp-settings", { followupsEnabled: !settings.followupsEnabled });
+            setSettings(json);
+          } catch (e) { setErr(e.message); }
+          finally { setBusy(false); }
+        }} disabled={busy}>{settings.followupsEnabled ? "Turn off" : "Turn on"}</Button>
+      </div>
+      {err && <div role="alert" style={{ ...smallText, color: C.alert, marginBottom: 8 }}>{err}</div>}
+      {messages.length === 0 && <div style={smallText}>No WhatsApp messages stored yet.</div>}
+      {messages.map((m) => (
+        <div
+          key={m.id}
+          onClick={() => { if (m.request_id) goto("adminRequest", m.request_id); }}
+          style={{ padding: "8px 0", borderTop: `1px solid ${C.line}`, cursor: m.request_id ? "pointer" : "default" }}
+        >
+          <div style={{ ...smallText, color: C.charcoal }}>
+            {m.channel === "email" ? "Email" : "WhatsApp"} · {m.direction === "inbound" ? "From" : "To"} {m.channel === "email" ? (m.email_to || m.to_number) : (m.direction === "inbound" ? m.from_number : m.to_number)}
+            {m.origin === "auto_reply" ? " · auto reply" : ""}
+            {m.origin === "followup" ? " · follow up" : ""}
+            {m.origin === "whatsapp_business_app" ? " · Business app" : ""}
+          </div>
+          <div style={{ fontFamily: "'Work Sans', sans-serif", fontSize: 12.5, color: C.charcoal }}>{m.body}</div>
+          <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 10, color: C.charcoalSoft, marginTop: 2 }}>{whatsappTime(m.created_at)}{m.status ? ` · ${m.status}` : ""}</div>
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+function defaultFollowupText(client, request) {
+  const first = String(client?.full_name || "").trim().split(/\s+/)[0] || "there";
+  if (request && ["pending_payment", "awaiting_transfer", "quoted", "payment_review"].includes(request.status) && !request.paid_at) {
+    return `Hi ${first}, a gentle reminder that "${request.title}" (${request.payment_ref || "your booking"}) is still waiting for payment of ${gbp(request.fee)}. You can pay in the Diaspora Direct app whenever you are ready.`;
+  }
+  if (request && request.status === "completed") {
+    return `Hi ${first}, we hope everything went well with "${request.title}" (${request.payment_ref || "your booking"}). If you need anything else in Zimbabwe, we are here to help.`;
+  }
+  return `Hi ${first}, just checking in from Diaspora Direct. Is there anything we can help with for your family or home in Zimbabwe?`;
+}
+
+function AdminContactClient({ client, request }) {
+  const hasPhone = Boolean(String(client?.phone || "").trim());
+  const hasEmail = Boolean(String(client?.email || "").trim());
+  const [channel, setChannel] = useState(hasPhone ? "whatsapp" : "email");
+  const [text, setText] = useState("");
+  const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setChannel(hasPhone ? "whatsapp" : "email");
+  }, [hasPhone, client?.id]);
+
+  const send = async (followup) => {
+    const body = (followup ? (text.trim() || defaultFollowupText(client, request)) : text).trim();
+    if (!body) { setErr("Write a message first."); return; }
+    setBusy(true); setErr(""); setOk("");
+    try {
+      const json = await authedPost("/api/admin-contact-client", {
+        clientId: client.id,
+        requestId: request?.id,
+        channel,
+        text: body,
+        followup: Boolean(followup),
+        kind: followup
+          ? (request && ["pending_payment", "awaiting_transfer", "quoted", "payment_review"].includes(request.status) && !request.paid_at
+            ? "unpaid_request"
+            : request && request.status === "completed" ? "completed_checkin" : "manual")
+          : undefined,
+      });
+      setText("");
+      setOk(json.channel === "email" ? "Sent by email." : "Sent on WhatsApp.");
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!hasPhone && !hasEmail) return null;
+  return (
+    <Card>
+      <div style={{ fontFamily: "'Spectral', serif", fontSize: 14, fontWeight: 700, color: C.charcoal, marginBottom: 6 }}>Contact this client</div>
+      <div style={{ ...smallText, marginBottom: 8, lineHeight: 1.45 }}>
+        {hasPhone ? "WhatsApp is used when a phone number is saved. Email is always available as a fallback." : "This client has no phone number, so email will be used."}
+      </div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+        {hasPhone && (
+          <button type="button" onClick={() => setChannel("whatsapp")} style={{ flex: 1, padding: "8px 6px", borderRadius: 8, border: `1px solid ${channel === "whatsapp" ? C.teal : C.line}`, background: channel === "whatsapp" ? C.tealDark : "#fff", color: channel === "whatsapp" ? "#fff" : C.charcoal, fontFamily: "'Work Sans', sans-serif", fontSize: 12, cursor: "pointer" }}>WhatsApp</button>
+        )}
+        {hasEmail && (
+          <button type="button" onClick={() => setChannel("email")} style={{ flex: 1, padding: "8px 6px", borderRadius: 8, border: `1px solid ${channel === "email" ? C.teal : C.line}`, background: channel === "email" ? C.tealDark : "#fff", color: channel === "email" ? "#fff" : C.charcoal, fontFamily: "'Work Sans', sans-serif", fontSize: 12, cursor: "pointer" }}>Email</button>
+        )}
+      </div>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder={channel === "email" ? "Write an email" : "Write a WhatsApp message"} style={{ ...inputStyle, resize: "none", marginBottom: 8 }} />
+      <div style={{ display: "flex", gap: 8 }}>
+        <Button variant="secondary" full disabled={busy} onClick={() => { setText(defaultFollowupText(client, request)); }}>Prefill follow up</Button>
+        <Button full disabled={busy} onClick={() => send(false)}>{busy ? "Sending…" : "Send"}</Button>
+      </div>
+      <div style={{ marginTop: 8 }}>
+        <Button variant="dark" full disabled={busy} onClick={() => send(true)}>Send follow up</Button>
+      </div>
+      {ok && <div style={{ ...smallText, color: C.teal, marginTop: 6 }}>{ok}</div>}
+      {err && <div role="alert" style={{ ...smallText, color: C.alert, marginTop: 6 }}>{err}</div>}
+    </Card>
+  );
+}
+
+function AdminWhatsAppThread({ phone, clientId, requestId, email, title }) {
+  const [msgs, setMsgs] = useState([]);
+  const [thread, setThread] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const e164 = String(phone || "").trim();
+
+  const load = async () => {
+    if (!e164 && !clientId && !requestId) { setMsgs([]); return; }
+    let query = supabase.from("whatsapp_messages").select("*").order("created_at", { ascending: true }).limit(80);
+    if (requestId && clientId) query = query.or(`request_id.eq.${requestId},client_id.eq.${clientId}`);
+    else if (requestId) query = query.eq("request_id", requestId);
+    else if (clientId) query = query.eq("client_id", clientId);
+    const { data } = await query;
+    setMsgs(data || []);
+    if (e164) {
+      const digits = e164.replace(/\D/g, "");
+      const key = e164.startsWith("+") ? e164 : (digits ? `+${digits}` : "");
+      if (key) {
+        const { data: row } = await supabase.from("whatsapp_threads").select("*").eq("phone_e164", key).maybeSingle();
+        setThread(row || null);
+      }
+    }
+  };
+  useEffect(() => { load(); }, [phone, clientId, requestId]);
+
+  const send = async () => {
+    if (!draft.trim() || !e164) return;
+    setBusy(true); setErr("");
+    try {
+      await authedPost("/api/admin-whatsapp-send", { to: e164, text: draft.trim(), clientId, requestId });
+      setDraft("");
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setPaused = async (paused) => {
+    if (!e164) return;
+    setBusy(true); setErr("");
+    try {
+      await authedPost("/api/admin-whatsapp-settings", { phone: e164, paused });
+      await load();
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!e164 && !email && msgs.length === 0) return null;
+  return (
+    <Card>
+      <div style={{ fontFamily: "'Spectral', serif", fontSize: 14, fontWeight: 700, color: C.charcoal, marginBottom: 6 }}>{title}</div>
+      {thread && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 8 }}>
+          <div style={smallText}>{thread.auto_reply_paused ? "Auto replies paused for this conversation" : "Auto replies can run on this conversation"}</div>
+          <Button variant="secondary" disabled={busy} onClick={() => setPaused(!thread.auto_reply_paused)}>
+            {thread.auto_reply_paused ? "Resume auto replies" : "Pause auto replies"}
+          </Button>
+        </div>
+      )}
+      {msgs.length === 0 && <div style={{ ...smallText, marginBottom: 8 }}>No WhatsApp messages yet.</div>}
+      {msgs.map((m) => {
+        const mine = m.direction === "outbound";
+        return (
+          <div key={m.id} style={{ display: "flex", justifyContent: mine ? "flex-end" : "flex-start", marginBottom: 8 }}>
+            <div style={{ maxWidth: "80%", padding: "8px 11px", borderRadius: 12, background: mine ? C.teal : C.tealLight, color: mine ? "#fff" : C.charcoal, fontFamily: "'Work Sans', sans-serif", fontSize: 12.5 }}>
+              {m.channel === "email" && m.email_subject ? <div style={{ fontSize: 10.5, fontWeight: 600, marginBottom: 2 }}>{m.email_subject}</div> : null}
+              {m.body}
+              <div style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: 9.5, opacity: 0.7, marginTop: 3 }}>
+                {m.channel === "email" ? "Email · " : "WhatsApp · "}{whatsappTime(m.created_at)}{m.status ? ` · ${m.status}` : ""}{m.origin === "auto_reply" ? " · auto reply" : ""}{m.origin === "followup" ? " · follow up" : ""}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+      {e164 && (
+        <div style={{ display: "flex", gap: 8 }}>
+          <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Reply on WhatsApp" style={{ ...inputStyle, flex: 1 }} />
+          <button onClick={send} disabled={busy} style={{ background: C.marigold, border: "none", borderRadius: 10, width: 42, display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
+            <Send size={16} color="#3A2A00" />
+          </button>
+        </div>
+      )}
+      {err && <div role="alert" style={{ ...smallText, color: C.alert, marginTop: 6 }}>{err}</div>}
+    </Card>
   );
 }
 

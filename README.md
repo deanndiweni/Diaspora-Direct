@@ -37,3 +37,5 @@ serverless functions in /api creating and verifying the session. Still to do:
 - Solicitor review of the terms and privacy pages in /public
 
 The terms and privacy pages are drafts and are linked from the sign-up form and the client profile screen.
+
+WhatsApp Business through Telnyx is documented in [WHATSAPP.md](WHATSAPP.md). Apply the WhatsApp migrations, add the Telnyx environment variables in Vercel, and set the webhook URL to `https://app.diaspora-direct.com/api/telnyx-whatsapp`.

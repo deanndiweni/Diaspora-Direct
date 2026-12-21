@@ -64,6 +64,11 @@ export default async function handler(req, res) {
       if (error) throw error;
     }
 
+    const { error: whatsappError } = await admin.from("whatsapp_messages").delete().eq("client_id", userId);
+    if (whatsappError && whatsappError.code !== "42P01") throw whatsappError;
+    const { error: threadError } = await admin.from("whatsapp_threads").delete().eq("client_id", userId);
+    if (threadError && threadError.code !== "42P01") throw threadError;
+
     const { error: sentMessagesError } = await admin.from("messages").delete().eq("sender_id", userId);
     if (sentMessagesError) throw sentMessagesError;
 

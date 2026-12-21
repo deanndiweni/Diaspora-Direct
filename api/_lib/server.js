@@ -2,6 +2,8 @@
 // endpoints by Vercel because the folder name starts with an underscore.
 import { createClient } from "@supabase/supabase-js";
 import { pushToProfiles, pushToAdmins, pushToAgent, pushToApprovedAgents } from "./push.js";
+import { sendEmail } from "./email.js";
+import { sendOrderUpdate } from "./contact.js";
 
 export { pushToProfiles, pushToAdmins, pushToAgent, pushToApprovedAgents };
 
@@ -54,48 +56,14 @@ export async function requireAdmin(req, res) {
 
 export const money = (n) => "£" + Number(n || 0).toFixed(2);
 
-// ---------- Email ----------
-// Uses Resend (resend.com). Without RESEND_API_KEY set, emails are skipped
-// and logged, so nothing breaks while email is being set up.
-export async function sendEmail({ to, subject, text }) {
-  if (!to) return { skipped: "no recipient" };
-  const key = process.env.RESEND_API_KEY;
-  if (!key) {
-    console.log("Email skipped (RESEND_API_KEY not set):", subject, "->", to);
-    return { skipped: "not configured" };
-  }
-  const from = process.env.EMAIL_FROM || "Diaspora Direct <hello@diaspora-direct.com>";
-  const html = text
-    .split("\n\n")
-    .map((p) => `<p style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#26301F">${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
-    .join("");
-  try {
-    const resp = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from, to: [to], subject, text, html, reply_to: process.env.EMAIL_REPLY_TO || undefined }),
-    });
-    if (!resp.ok) {
-      console.error("Email failed", resp.status, await resp.text());
-      return { error: resp.status };
-    }
-    return { sent: true };
-  } catch (e) {
-    console.error("Email failed", e);
-    return { error: e.message };
-  }
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-}
+export { sendEmail };
 
 export async function emailAdmin(subject, text) {
   return sendEmail({ to: process.env.ADMIN_NOTIFY_EMAIL, subject, text });
 }
 
 async function clientContact(admin, clientId) {
-  const { data } = await admin.from("profiles").select("full_name, email").eq("id", clientId).maybeSingle();
+  const { data } = await admin.from("profiles").select("full_name, email, phone").eq("id", clientId).maybeSingle();
   return data || {};
 }
 
@@ -147,6 +115,7 @@ export async function markRequestPaid(admin, requestId, { method, stripeSessionI
     `New paid request ${ref} (${method || "payment"})`,
     `${client.full_name || "A client"} paid ${money(request.fee)} by ${method || "payment"} for "${request.title}" in ${request.city || "Zimbabwe"}.\n\nIt is now in the agent queue.`
   );
+  await sendOrderUpdate(admin, request, "paid");
   return { request };
 }
 
@@ -156,6 +125,17 @@ export async function notifyStatusChange(admin, request, oldStatus) {
   const ref = request.payment_ref || "your booking";
   const hi = `Hi ${firstName(client.full_name)},\n\n`;
   await pushForStatus(admin, request, oldStatus);
+  const whatsappKind = {
+    quote_requested: "quote_requested",
+    awaiting_transfer: "awaiting_transfer",
+    quoted: ["pending_payment", "awaiting_transfer"].includes(oldStatus) ? "" : "quoted",
+    assigned: "assigned",
+    in_progress: "in_progress",
+    completed: "completed",
+    cancelled: "cancelled",
+    refunded: "refunded",
+  }[request.status];
+  if (whatsappKind) await sendOrderUpdate(admin, request, whatsappKind);
   if (request.status === "assigned") {
     await sendEmail({
       to: client.email,
