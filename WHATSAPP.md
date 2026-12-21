@@ -10,6 +10,7 @@ Add these in Vercel. Never commit real keys.
 | --- | --- |
 | `TELNYX_API_KEY` | Telnyx API key used to send WhatsApp messages |
 | `TELNYX_WHATSAPP_NUMBER` | WhatsApp sender in E.164, for example `+447778392915` |
+| `TELNYX_MESSAGING_PROFILE_ID` | Telnyx messaging profile UUID. Required for WhatsApp Business App coexistence numbers that Telnyx does not own. Outbound sends include this as `messaging_profile_id` when it is set |
 | `TELNYX_WABA_ID` | Meta WhatsApp Business Account ID |
 | `TELNYX_PUBLIC_KEY` | Telnyx webhook signing public key, base64, from Mission Control |
 | `TELNYX_WHATSAPP_ENABLED` | Set to `true` to allow outbound WhatsApp. Any other value is a safe no op |
@@ -27,6 +28,8 @@ Add these in Vercel. Never commit real keys.
 | `APP_PUBLIC_URL` | Public app URL, `https://app.diaspora-direct.com` |
 
 If the AI key is missing, enquiry replies use the built in fallback. Local and unconfigured environments skip sending.
+
+Admins see stored WhatsApp messages on the Admin tab at `https://app.diaspora-direct.com`, in the WhatsApp card at the top of that screen. New enquiries with no linked client or request appear there too. Open a conversation from that card to read and reply. Linked client messages also appear on the client and request screens.
 
 ## Database
 
