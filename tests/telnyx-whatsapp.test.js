@@ -17,6 +17,9 @@ import {
   fallbackEnquiryReply,
   sanitizeWhatsAppCopy,
   extractEnquiryDetails,
+  extractTimeline,
+  extractClientName,
+  generateEnquiryReply,
 } from "../api/_lib/whatsapp-enquiry.js";
 import {
   followupCopy,
@@ -180,6 +183,134 @@ describe("WhatsApp enquiry replies", () => {
 
   it("strips dash punctuation from generated copy", () => {
     assert.equal(sanitizeWhatsAppCopy("Hello — we can help - today"), "Hello we can help, today");
+  });
+
+  it("extracts real dates, months, and relative timelines", () => {
+    const samples = [
+      ["15th Jan 2027", /15th Jan 2027/i],
+      ["15 January 2027", /15 January 2027/i],
+      ["Jan 15", /Jan 15/i],
+      ["January 15th 2027", /January 15th 2027/i],
+      ["15/01/2027", /15\/01\/2027/],
+      ["15-01-2027", /15-01-2027/],
+      ["2027-01-15", /2027-01-15/],
+      ["in January", /January/i],
+      ["by March", /March/i],
+      ["this December", /December/i],
+      ["today", /today/i],
+      ["tomorrow", /tomorrow/i],
+      ["this week", /this week/i],
+      ["next week", /next week/i],
+      ["next month", /next month/i],
+      ["in 2 days", /in 2 days/i],
+      ["by Friday", /Friday/i],
+      ["ASAP", /ASAP/i],
+      ["urgent", /urgent/i],
+      ["no rush", /no rush/i],
+      ["flexible", /flexible/i],
+      ["for the 15th Jan 2027", /15th Jan 2027/i],
+      ["timeline is 15 January 2027", /15 January 2027/i],
+      ["on the 15th", /15th/i],
+    ];
+    for (const [text, pattern] of samples) {
+      assert.match(extractTimeline(text), pattern, text);
+      assert.match(extractEnquiryDetails(text).timeline, pattern, text);
+    }
+  });
+
+  it("reads a first name from a WhatsApp introduction", () => {
+    assert.equal(extractClientName("Hi my name is Brian. I need an errand to for groceries"), "Brian");
+    assert.equal(extractClientName("I'm Brian"), "Brian");
+    assert.equal(extractClientName("I am in Mutare"), "");
+  });
+
+  it("replays the Brian grocery transcript without looping or re-asking", async () => {
+    const turns = [];
+    let details = {};
+    const history = [];
+    const messages = [
+      "Hi my name is Brian. I need an errand to for groceries",
+      "It is in Mutare. I need it for the 15th Jan 2027. How much is it",
+      "Hi, I have just told you the city is Mutare and timeline is 15 January 2027",
+      "I have told you the timeline",
+    ];
+
+    for (const text of messages) {
+      history.push({ direction: "inbound", body: text });
+      const result = await generateEnquiryReply({
+        text,
+        history: [...history],
+        details,
+        clientName: details.name || "",
+      });
+      details = result.details;
+      turns.push(result);
+      history.push({ direction: "outbound", body: result.reply });
+      if (result.handoff) break;
+    }
+
+    assert.equal(turns.length, 3);
+    assert.match(turns[0].reply, /Hi Brian/);
+    assert.match(turns[0].reply, /city or town in Zimbabwe and your timeline/);
+    assert.equal(/what you need done/.test(turns[0].reply), false);
+    assert.equal(turns[0].details.need.includes("grocer"), true);
+    assert.equal(/^Hello\b/.test(turns[1].reply), false);
+    assert.match(turns[1].reply, /£45/);
+    assert.match(turns[1].reply, /plus any costs/);
+    assert.match(turns[1].reply, /Mutare/);
+    assert.match(turns[1].reply, /15th Jan 2027/);
+    assert.match(turns[1].reply, /app\.diaspora-direct\.com/);
+    assert.equal(/please tell me/i.test(turns[1].reply), false);
+    assert.equal(turns[1].details.city, "Mutare");
+    assert.match(turns[1].details.timeline, /15th Jan 2027/);
+    assert.equal(turns[1].details.need.includes("grocer"), true);
+    assert.equal(turns[2].handoff, true);
+    assert.match(turns[2].reply, /sorry/i);
+    assert.match(turns[2].reply, /Dean/);
+    assert.equal(turns[0].reply === turns[1].reply, false);
+    assert.equal(turns[1].reply === turns[2].reply, false);
+    for (const turn of turns) {
+      assert.equal(/[–—]| - /.test(turn.reply), false);
+      assert.equal(/Hello, The/.test(turn.reply), false);
+    }
+  });
+
+  it("hands off when a client says they already gave the timeline", async () => {
+    const history = [
+      { direction: "inbound", body: "Hi my name is Brian. I need an errand to for groceries" },
+      { direction: "outbound", body: "Hi Brian, thank you. Please tell me the city or town in Zimbabwe and your timeline." },
+      { direction: "inbound", body: "I have told you the timeline" },
+    ];
+    const result = await generateEnquiryReply({
+      text: "I have told you the timeline",
+      history,
+      details: { need: "an errand for groceries", city: "Mutare", timeline: "", name: "Brian" },
+      clientName: "Brian",
+    });
+    assert.equal(result.handoff, true);
+    assert.match(result.reply, /sorry/i);
+    assert.match(result.reply, /Dean/);
+    assert.equal(/^Hello\b/.test(result.reply), false);
+  });
+
+  it("does not re-ask after the booking summary has already been sent", async () => {
+    const history = [
+      { direction: "inbound", body: "I need groceries" },
+      { direction: "outbound", body: "Hi, thank you. Please tell me the city or town in Zimbabwe and your timeline." },
+      { direction: "inbound", body: "Mutare on 15 January 2027" },
+      { direction: "outbound", body: "Thank you. I have noted groceries in Mutare for 15 January 2027. You can book this in the Diaspora Direct app at app.diaspora-direct.com." },
+      { direction: "inbound", body: "Thanks" },
+    ];
+    const result = await generateEnquiryReply({
+      text: "Thanks",
+      history,
+      details: { need: "groceries", city: "Mutare", timeline: "15 January 2027" },
+    });
+    assert.equal(result.handoff, false);
+    assert.equal(/please tell me/i.test(result.reply), false);
+    assert.match(result.reply, /app\.diaspora-direct\.com/);
+    assert.match(result.reply, /Mutare/);
+    assert.equal(/^Hello\b/.test(result.reply), false);
   });
 });
 
