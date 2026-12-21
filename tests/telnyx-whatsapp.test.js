@@ -21,6 +21,8 @@ import {
   preferredChannel,
 } from "../api/_lib/contact.js";
 import { emailConfigured } from "../api/_lib/email.js";
+import { cronAuthorized, isFollowupCronRequest, requestAction } from "../api/_lib/followups.js";
+import { readdirSync } from "node:fs";
 
 const originalEnv = { ...process.env };
 
@@ -160,5 +162,35 @@ describe("Client contact and follow ups", () => {
 
   it("treats email as unconfigured when RESEND_API_KEY is missing", () => {
     assert.equal(emailConfigured(), false);
+  });
+});
+
+describe("Hobby function budget and consolidated routes", () => {
+  it("keeps top-level api handlers at 11 or fewer", () => {
+    const files = readdirSync("api").filter((name) => name.endsWith(".js"));
+    assert.equal(files.includes("telnyx-whatsapp.js"), true);
+    assert.equal(files.includes("admin-whatsapp.js"), true);
+    assert.equal(files.length <= 11, true, `Found ${files.length} functions: ${files.join(", ")}`);
+  });
+
+  it("reads the WhatsApp action from the query string", () => {
+    assert.equal(requestAction({ url: "/api/admin-whatsapp?action=followups", query: {} }), "followups");
+    assert.equal(requestAction({ url: "/api/admin-whatsapp", query: { action: "send" } }), "send");
+  });
+
+  it("treats Vercel Cron and CRON_SECRET calls as follow up runs", () => {
+    process.env.CRON_SECRET = "cron-test-secret";
+    assert.equal(cronAuthorized({ headers: { authorization: "Bearer cron-test-secret" } }), true);
+    assert.equal(isFollowupCronRequest({
+      url: "/api/admin-whatsapp?action=followups",
+      query: { action: "followups" },
+      headers: {},
+    }), true);
+    assert.equal(isFollowupCronRequest({
+      url: "/api/admin-whatsapp?action=settings",
+      query: { action: "settings" },
+      headers: { authorization: "Bearer admin-jwt", "user-agent": "Mozilla/5.0" },
+    }), false);
+    delete process.env.CRON_SECRET;
   });
 });

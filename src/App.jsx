@@ -2143,7 +2143,7 @@ function AdminWhatsAppPanel({ goto }) {
 
   const load = async () => {
     try {
-      const json = await authedGet("/api/admin-whatsapp");
+      const json = await authedGet("/api/admin-whatsapp?action=settings");
       setSettings(json);
     } catch (e) {
       setSettings({ autoReplyEnabled: false, followupsEnabled: false, envEnabled: false, followupsEnvEnabled: false });
@@ -2156,7 +2156,7 @@ function AdminWhatsAppPanel({ goto }) {
   const toggle = async () => {
     setBusy(true); setErr("");
     try {
-      const json = await authedPost("/api/admin-whatsapp", { action: "settings", autoReplyEnabled: !settings.autoReplyEnabled });
+      const json = await authedPost("/api/admin-whatsapp?action=settings", { autoReplyEnabled: !settings.autoReplyEnabled });
       setSettings(json);
     } catch (e) {
       setErr(e.message);
@@ -2186,7 +2186,7 @@ function AdminWhatsAppPanel({ goto }) {
         <Button variant="secondary" onClick={async () => {
           setBusy(true); setErr("");
           try {
-            const json = await authedPost("/api/admin-whatsapp", { action: "settings", followupsEnabled: !settings.followupsEnabled });
+            const json = await authedPost("/api/admin-whatsapp?action=settings", { followupsEnabled: !settings.followupsEnabled });
             setSettings(json);
           } catch (e) { setErr(e.message); }
           finally { setBusy(false); }
@@ -2243,8 +2243,7 @@ function AdminContactClient({ client, request }) {
     if (!body) { setErr("Write a message first."); return; }
     setBusy(true); setErr(""); setOk("");
     try {
-      const json = await authedPost("/api/admin-whatsapp", {
-        action: "contact",
+      const json = await authedPost("/api/admin-whatsapp?action=contact", {
         clientId: client.id,
         requestId: request?.id,
         channel,
@@ -2325,7 +2324,7 @@ function AdminWhatsAppThread({ phone, clientId, requestId, email, title }) {
     if (!draft.trim() || !e164) return;
     setBusy(true); setErr("");
     try {
-      await authedPost("/api/admin-whatsapp", { action: "send", to: e164, text: draft.trim(), clientId, requestId });
+      await authedPost("/api/admin-whatsapp?action=send", { to: e164, text: draft.trim(), clientId, requestId });
       setDraft("");
       await load();
     } catch (e) {
@@ -2339,7 +2338,7 @@ function AdminWhatsAppThread({ phone, clientId, requestId, email, title }) {
     if (!e164) return;
     setBusy(true); setErr("");
     try {
-      await authedPost("/api/admin-whatsapp", { action: "settings", phone: e164, paused });
+      await authedPost("/api/admin-whatsapp?action=settings", { phone: e164, paused });
       await load();
     } catch (e) {
       setErr(e.message);

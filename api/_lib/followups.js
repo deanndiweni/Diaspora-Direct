@@ -1,4 +1,4 @@
-import { serviceClient } from "./_lib/server.js";
+import { serviceClient } from "./server.js";
 import {
   contactClient,
   followupCopy,
@@ -7,18 +7,37 @@ import {
   recentFollowup,
   recordFollowup,
   threadPaused,
-} from "./_lib/contact.js";
-import { toE164 } from "./_lib/telnyx.js";
+} from "./contact.js";
+import { toE164 } from "./telnyx.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 
-function authorized(req) {
+export function cronAuthorized(req) {
   const secret = process.env.CRON_SECRET;
   if (!secret) return false;
   const header = req.headers.authorization || "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7) : "";
   const alt = req.headers["x-cron-secret"] || "";
   return bearer === secret || alt === secret;
+}
+
+export function isFollowupCronRequest(req) {
+  const action = requestAction(req);
+  const ua = String(req.headers["user-agent"] || "");
+  const schedule = req.headers["x-vercel-cron-schedule"];
+  return action === "followups" || Boolean(schedule) || ua.includes("vercel-cron") || cronAuthorized(req);
+}
+
+export function requestAction(req) {
+  if (req.query && typeof req.query.action === "string" && req.query.action.trim()) {
+    return req.query.action.trim();
+  }
+  try {
+    const url = new URL(req.url || "/", "http://localhost");
+    return String(url.searchParams.get("action") || "").trim();
+  } catch {
+    return "";
+  }
 }
 
 async function sendFollowup(admin, { client, request, phone, kind }) {
@@ -121,7 +140,7 @@ async function completedCheckins(admin) {
   return sent;
 }
 
-export default async function handler(req, res) {
+export async function handleFollowupCron(req, res) {
   if (req.method !== "GET" && req.method !== "POST") {
     res.status(405).json({ error: "Method not allowed" });
     return;
@@ -130,7 +149,7 @@ export default async function handler(req, res) {
     res.status(503).json({ error: "Follow up cron is not configured." });
     return;
   }
-  if (!authorized(req)) {
+  if (!cronAuthorized(req)) {
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
