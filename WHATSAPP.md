@@ -22,7 +22,7 @@ Add these in Vercel. Never commit real keys.
 | `TELNYX_WHATSAPP_TEMPLATE_NAME` | Optional approved utility template for updates outside the 24 hour window |
 | `TELNYX_WHATSAPP_TEMPLATE_ID` | Optional Telnyx template UUID, used instead of the name |
 | `TELNYX_WHATSAPP_TEMPLATE_LANG` | Template language, default `en_GB` |
-| `WHATSAPP_AI_API_KEY` | Optional OpenAI compatible key for enquiry replies |
+| `WHATSAPP_AI_API_KEY` | Optional OpenAI compatible key for Grok enquiry replies |
 | `WHATSAPP_AI_MODEL` | Optional model name, default `gpt-4o-mini` |
 | `WHATSAPP_AI_BASE_URL` | Optional API base URL, default `https://api.openai.com/v1` |
 | `APP_PUBLIC_URL` | Public app URL, `https://app.diaspora-direct.com` |
@@ -63,7 +63,7 @@ Enquiry auto replies send only when all of these are true:
 
 A conversation pauses when Dean replies from the WhatsApp Business app, when an admin replies in the app, or when an enquiry is handed to Dean. Resume it from the request or client admin screen.
 
-The enquiry bot remembers the client's name, what they need, the city or town, and the timeline, including dates such as 15 January 2027. It answers price, payment, and coverage questions without asking again for details already given. If a client says they already provided those details, the bot apologises, hands the thread to Dean, and pauses auto replies.
+The enquiry bot remembers the client's name, what they need, the city or town, and the timeline, including dates such as 15 January 2027. It answers price, payment, and coverage questions without asking again for details already given, quotes £45 plus any costs in GBP, and keeps guiding the client toward booking at `https://app.diaspora-direct.com`. A first question or single objection gets a helpful closing reply. After repeated challenges, or if the client explicitly asks for a manager, the bot offers a handover to Dean and pauses auto replies. Personal and internal details stay private, including surnames, addresses, and company history.
 
 ## Contact and follow ups
 

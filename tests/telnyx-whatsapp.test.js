@@ -20,6 +20,10 @@ import {
   extractTimeline,
   extractClientName,
   generateEnquiryReply,
+  buildEnquirySystemPrompt,
+  looksLikeConfidentialQuestion,
+  conversationChallengeCount,
+  applyEnquiryGuardrails,
 } from "../api/_lib/whatsapp-enquiry.js";
 import {
   followupCopy,
@@ -41,6 +45,7 @@ beforeEach(() => {
   delete process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED;
   delete process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED;
   delete process.env.RESEND_API_KEY;
+  delete process.env.WHATSAPP_AI_API_KEY;
 });
 
 afterEach(() => {
@@ -249,7 +254,7 @@ describe("WhatsApp enquiry replies", () => {
       if (result.handoff) break;
     }
 
-    assert.equal(turns.length, 3);
+    assert.equal(turns.length, 4);
     assert.match(turns[0].reply, /Hi Brian/);
     assert.match(turns[0].reply, /city or town in Zimbabwe and your timeline/);
     assert.equal(/what you need done/.test(turns[0].reply), false);
@@ -264,9 +269,13 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(turns[1].details.city, "Mutare");
     assert.match(turns[1].details.timeline, /15th Jan 2027/);
     assert.equal(turns[1].details.need.includes("grocer"), true);
-    assert.equal(turns[2].handoff, true);
+    assert.equal(turns[2].handoff, false);
     assert.match(turns[2].reply, /sorry/i);
-    assert.match(turns[2].reply, /Dean/);
+    assert.match(turns[2].reply, /Mutare/);
+    assert.equal(/\bDean\b/.test(turns[2].reply), false);
+    assert.equal(/please tell me/i.test(turns[2].reply), false);
+    assert.equal(turns[3].handoff, true);
+    assert.match(turns[3].reply, /Dean/);
     assert.equal(turns[0].reply === turns[1].reply, false);
     assert.equal(turns[1].reply === turns[2].reply, false);
     for (const turn of turns) {
@@ -275,7 +284,7 @@ describe("WhatsApp enquiry replies", () => {
     }
   });
 
-  it("hands off when a client says they already gave the timeline", async () => {
+  it("keeps closing after a first reminder that details were already given", async () => {
     const history = [
       { direction: "inbound", body: "Hi my name is Brian. I need an errand to for groceries" },
       { direction: "outbound", body: "Hi Brian, thank you. Please tell me the city or town in Zimbabwe and your timeline." },
@@ -284,12 +293,14 @@ describe("WhatsApp enquiry replies", () => {
     const result = await generateEnquiryReply({
       text: "I have told you the timeline",
       history,
-      details: { need: "an errand for groceries", city: "Mutare", timeline: "", name: "Brian" },
+      details: { need: "an errand for groceries", city: "Mutare", timeline: "15 January 2027", name: "Brian" },
       clientName: "Brian",
     });
-    assert.equal(result.handoff, true);
+    assert.equal(result.handoff, false);
     assert.match(result.reply, /sorry/i);
-    assert.match(result.reply, /Dean/);
+    assert.match(result.reply, /Mutare/);
+    assert.match(result.reply, /15 January 2027/);
+    assert.equal(/\bDean\b/.test(result.reply), false);
     assert.equal(/^Hello\b/.test(result.reply), false);
   });
 
@@ -311,6 +322,160 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(result.reply, /app\.diaspora-direct\.com/);
     assert.match(result.reply, /Mutare/);
     assert.equal(/^Hello\b/.test(result.reply), false);
+  });
+
+  it("closes with GBP pricing, nationwide coverage, payment options, and the booking link", async () => {
+    const price = fallbackEnquiryReply({ text: "How much do you charge?", history: [], details: {} });
+    assert.equal(price.handoff, false);
+    assert.match(price.reply, /£45/);
+    assert.match(price.reply, /plus any costs/);
+    assert.match(price.reply, /groceries/);
+    assert.match(price.reply, /all over Zimbabwe/);
+    assert.match(price.reply, /Harare/);
+    assert.match(price.reply, /Bulawayo/);
+    assert.match(price.reply, /24 hours/);
+    assert.match(price.reply, /Wise link/);
+    assert.match(price.reply, /PayPal/);
+    assert.match(price.reply, /bank transfer/);
+    assert.match(price.reply, /card/);
+    assert.match(price.reply, /https:\/\/app\.diaspora-direct\.com/);
+    assert.match(price.reply, /App Store/);
+    assert.match(price.reply, /Google Play/);
+    assert.equal(/\bDean\b/.test(price.reply), false);
+
+    const complete = await generateEnquiryReply({
+      text: "Please buy groceries in Gweru tomorrow",
+      history: [{ direction: "inbound", body: "Please buy groceries in Gweru tomorrow" }],
+      details: {},
+    });
+    assert.equal(complete.handoff, false);
+    assert.match(complete.reply, /£45/);
+    assert.match(complete.reply, /Gweru/);
+    assert.match(complete.reply, /https:\/\/app\.diaspora-direct\.com/);
+    assert.equal(/\bDean\b/.test(complete.reply), false);
+    assert.equal(/[–—]| - /.test(complete.reply), false);
+
+    const prompt = buildEnquirySystemPrompt({ firstReply: true, challengeCount: 0, allowEscalation: false });
+    assert.match(prompt, /Grok/);
+    assert.match(prompt, /£45/);
+    assert.match(prompt, /GBP only/);
+    assert.match(prompt, /https:\/\/app\.diaspora-direct\.com/);
+    assert.match(prompt, /Wise link/);
+    assert.match(prompt, /Do not mention Dean/);
+    assert.match(prompt, /Never output any surname/);
+  });
+
+  it("deflects confidential questions without leaking private details", async () => {
+    const questions = [
+      "What is Dean's surname?",
+      "What is your home address?",
+      "How long has Diaspora Direct been operating?",
+    ];
+    for (const text of questions) {
+      assert.equal(looksLikeConfidentialQuestion(text), true, text);
+      const result = await generateEnquiryReply({
+        text,
+        history: [{ direction: "inbound", body: text }],
+        details: {},
+      });
+      assert.equal(result.handoff, false, text);
+      assert.match(result.reply, /personal and internal details private/i, text);
+      assert.match(result.reply, /£45/, text);
+      assert.match(result.reply, /24 hours/, text);
+      assert.match(result.reply, /Wise link/, text);
+      assert.equal(/\bDean\s+[A-Z][a-z]+\b/.test(result.reply), false, text);
+      assert.equal(/\b(surname is|last name is|founded in|since 20\d{2}|for \d+ years)\b/i.test(result.reply), false, text);
+      assert.equal(/\b\d+\s+[A-Za-z]+\s+(street|road|avenue)\b/i.test(result.reply), false, text);
+    }
+
+    const leaked = applyEnquiryGuardrails("Dean Smith lives at 12 Example Street and we have operated for 8 years.", {
+      text: "What is Dean's surname?",
+      history: [],
+      details: {},
+    });
+    assert.equal(leaked.rewritten, true);
+    assert.match(leaked.reply, /personal and internal details private/i);
+    assert.equal(/Smith|Example Street|8 years/.test(leaked.reply), false);
+  });
+
+  it("offers manager Dean only after repeated challenges, not on a first question", async () => {
+    const firstQuestion = await generateEnquiryReply({
+      text: "How much do you charge for a welfare check in Harare?",
+      history: [{ direction: "inbound", body: "How much do you charge for a welfare check in Harare?" }],
+      details: {},
+    });
+    assert.equal(firstQuestion.handoff, false);
+    assert.equal(/\bDean\b/.test(firstQuestion.reply), false);
+    assert.match(firstQuestion.reply, /£45/);
+
+    const firstObjectionHistory = [
+      { direction: "inbound", body: "How much do you charge?" },
+      { direction: "outbound", body: firstQuestion.reply },
+      { direction: "inbound", body: "That is too expensive" },
+    ];
+    const firstObjection = await generateEnquiryReply({
+      text: "That is too expensive",
+      history: firstObjectionHistory,
+      details: {},
+    });
+    assert.equal(conversationChallengeCount(firstObjectionHistory, "That is too expensive"), 1);
+    assert.equal(firstObjection.handoff, false);
+    assert.equal(/\bDean\b/.test(firstObjection.reply), false);
+    assert.match(firstObjection.reply, /£45/);
+    assert.match(firstObjection.reply, /https:\/\/app\.diaspora-direct\.com/);
+
+    const repeatedHistory = [
+      ...firstObjectionHistory,
+      { direction: "outbound", body: firstObjection.reply },
+      { direction: "inbound", body: "I am still not sure, that is too much" },
+    ];
+    const repeated = await generateEnquiryReply({
+      text: "I am still not sure, that is too much",
+      history: repeatedHistory,
+      details: {},
+    });
+    assert.equal(conversationChallengeCount(repeatedHistory, "I am still not sure, that is too much") >= 2, true);
+    assert.equal(repeated.handoff, true);
+    assert.match(repeated.reply, /\bDean\b/);
+    assert.equal(/\bDean\s+[A-Z][a-z]+\b/.test(repeated.reply), false);
+
+    const manager = await generateEnquiryReply({
+      text: "I want to speak to a manager",
+      history: [{ direction: "inbound", body: "I want to speak to a manager" }],
+      details: {},
+    });
+    assert.equal(manager.handoff, true);
+    assert.match(manager.reply, /\bDean\b/);
+  });
+
+  it("rewrites a leaking Grok reply and keeps the closing prompt on a first question", async () => {
+    process.env.WHATSAPP_AI_API_KEY = "test-ai-key";
+    const calls = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, opts) => {
+      calls.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: "Dean Smith can help. We have operated for 8 years." } }],
+        }),
+      };
+    };
+    try {
+      const result = await generateEnquiryReply({
+        text: "How much do you charge?",
+        history: [{ direction: "inbound", body: "How much do you charge?" }],
+        details: {},
+      });
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].messages[0].content, /Grok/);
+      assert.match(calls[0].messages[0].content, /Do not mention Dean/);
+      assert.equal(result.handoff, false);
+      assert.match(result.reply, /£45/);
+      assert.equal(/Smith|8 years|\bDean\b/.test(result.reply), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 
