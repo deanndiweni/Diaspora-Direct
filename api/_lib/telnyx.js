@@ -313,6 +313,34 @@ export async function lastInboundAt(admin, phone) {
   return hit ? hit.created_at : null;
 }
 
+function isUniqueViolation(error) {
+  return String(error && error.code) === "23505";
+}
+
+async function findWhatsAppMessageBy(admin, column, value) {
+  if (!admin || !value) return null;
+  const { data, error } = await admin
+    .from("whatsapp_messages")
+    .select("id, created_at, direction, origin, telnyx_event_id, telnyx_message_id, wamid")
+    .eq(column, value)
+    .limit(1);
+  if (error) throw error;
+  return (data && data[0]) || null;
+}
+
+export async function findExistingWhatsAppMessage(admin, ids = {}) {
+  const checks = [
+    ["telnyx_event_id", ids.telnyx_event_id],
+    ["telnyx_message_id", ids.telnyx_message_id],
+    ["wamid", ids.wamid],
+  ];
+  for (const [column, value] of checks) {
+    const existing = await findWhatsAppMessageBy(admin, column, value);
+    if (existing) return existing;
+  }
+  return null;
+}
+
 export async function persistWhatsAppMessage(admin, row) {
   if (!admin) return { skipped: "no database" };
   const record = {
@@ -321,12 +349,11 @@ export async function persistWhatsAppMessage(admin, row) {
     updated_at: new Date().toISOString(),
   };
   if (record.telnyx_message_id) {
-    const { data: existing } = await admin
-      .from("whatsapp_messages")
-      .select("id, status")
-      .eq("telnyx_message_id", record.telnyx_message_id)
-      .maybeSingle();
+    const existing = await findWhatsAppMessageBy(admin, "telnyx_message_id", record.telnyx_message_id);
     if (existing) {
+      if (record.direction === "inbound") {
+        return { duplicate: true, id: existing.id, created_at: existing.created_at };
+      }
       const patch = { updated_at: record.updated_at };
       if (record.status) patch.status = record.status;
       if (record.error) patch.error = record.error;
@@ -339,19 +366,47 @@ export async function persistWhatsAppMessage(admin, row) {
     }
   }
   if (record.telnyx_event_id) {
-    const { data: existingEvent } = await admin
-      .from("whatsapp_messages")
-      .select("id")
-      .eq("telnyx_event_id", record.telnyx_event_id)
-      .maybeSingle();
-    if (existingEvent) return { duplicate: true, id: existingEvent.id };
+    const existingEvent = await findWhatsAppMessageBy(admin, "telnyx_event_id", record.telnyx_event_id);
+    if (existingEvent) return { duplicate: true, id: existingEvent.id, created_at: existingEvent.created_at };
   }
-  const { data, error } = await admin.from("whatsapp_messages").insert(record).select("id").maybeSingle();
+  const { data, error } = await admin.from("whatsapp_messages").insert(record).select("id, created_at").maybeSingle();
   if (error) {
-    if (String(error.code) === "23505") return { duplicate: true };
+    if (isUniqueViolation(error)) return { duplicate: true };
     throw error;
   }
-  return { inserted: true, id: data && data.id };
+  return { inserted: true, id: data && data.id, created_at: data && data.created_at };
+}
+
+// Inbound webhook retries must never update an existing row and continue.
+// A plain insert plus unique indexes on telnyx_event_id and telnyx_message_id
+// makes the first writer win. wamid has no unique index, so it is checked
+// explicitly before insert.
+export async function insertInboundWhatsAppMessage(admin, row) {
+  if (!admin) return { skipped: "no database" };
+  const existing = await findExistingWhatsAppMessage(admin, {
+    telnyx_event_id: row.telnyx_event_id,
+    telnyx_message_id: row.telnyx_message_id,
+    wamid: row.wamid,
+  });
+  if (existing) {
+    return { duplicate: true, id: existing.id, created_at: existing.created_at };
+  }
+  const record = {
+    channel: "whatsapp",
+    ...row,
+    direction: "inbound",
+    updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await admin
+    .from("whatsapp_messages")
+    .insert(record)
+    .select("id, created_at")
+    .maybeSingle();
+  if (error) {
+    if (isUniqueViolation(error)) return { duplicate: true };
+    throw error;
+  }
+  return { inserted: true, id: data && data.id, created_at: data && data.created_at };
 }
 
 export async function sendOrderWhatsApp(admin, request, kind) {

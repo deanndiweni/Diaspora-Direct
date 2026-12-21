@@ -1,6 +1,7 @@
 import { serviceClient, emailAdmin, pushToAdmins } from "./_lib/server.js";
 import {
   inboundText,
+  insertInboundWhatsAppMessage,
   matchParty,
   matchRequest,
   outboundStatus,
@@ -33,7 +34,7 @@ function eventPayload(event) {
   return event?.data?.payload || event?.payload || {};
 }
 
-async function handleInbound(admin, event) {
+export async function handleInbound(admin, event) {
   const payload = eventPayload(event);
   const body = payload.body || {};
   const from = toE164(payloadPhone(payload.from) || body.from);
@@ -49,7 +50,7 @@ async function handleInbound(admin, event) {
     return { revoked: true };
   }
 
-  const saved = await persistWhatsAppMessage(admin, {
+  const saved = await insertInboundWhatsAppMessage(admin, {
     telnyx_event_id: event.data?.id || event.id || null,
     telnyx_message_id: payload.id || body.id || null,
     wamid: body.foreign_id || null,
@@ -92,6 +93,7 @@ async function handleInbound(admin, event) {
       direction: "inbound",
       from_number: from,
       body: text,
+      created_at: saved.created_at || new Date().toISOString(),
       client_id: party.client ? party.client.id : null,
       agent_id: party.agent ? party.agent.id : null,
       request_id: request ? request.id : null,
@@ -192,13 +194,18 @@ export default async function handler(req, res) {
 
   try {
     const type = event?.data?.event_type || event?.event_type || "";
-    if (type === "message.received") await handleInbound(admin, event);
+    let result = null;
+    if (type === "message.received") result = await handleInbound(admin, event);
     else if (type === "message.echo") await handleEcho(admin, event);
     else if (type === "message.sent") await handleStatus(admin, event, "sent");
     else if (type === "message.finalized") await handleStatus(admin, event, "delivered");
     else if (type === "message.read") await handleStatus(admin, event, "read");
     else if (type === "whatsapp.account.update") {
       console.log("WhatsApp account update", event?.data?.payload?.event || event?.data?.payload);
+    }
+    if (result && result.duplicate) {
+      res.status(200).json({ ok: true, duplicate: true });
+      return;
     }
     res.status(200).json({ received: true });
   } catch (e) {

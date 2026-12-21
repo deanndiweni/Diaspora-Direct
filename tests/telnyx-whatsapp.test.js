@@ -11,6 +11,7 @@ import {
   sendWhatsAppText,
   sendWhatsAppTemplate,
   messagingProfileId,
+  insertInboundWhatsAppMessage,
 } from "../api/_lib/telnyx.js";
 import {
   autoReplyEnvEnabled,
@@ -24,7 +25,10 @@ import {
   looksLikeConfidentialQuestion,
   conversationChallengeCount,
   applyEnquiryGuardrails,
+  maybeAutoReply,
+  shouldRepeatPaymentFacts,
 } from "../api/_lib/whatsapp-enquiry.js";
+import { handleInbound } from "../api/telnyx-whatsapp.js";
 import {
   followupCopy,
   followupsEnvEnabled,
@@ -421,7 +425,8 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(conversationChallengeCount(firstObjectionHistory, "That is too expensive"), 1);
     assert.equal(firstObjection.handoff, false);
     assert.equal(/\bDean\b/.test(firstObjection.reply), false);
-    assert.match(firstObjection.reply, /£45/);
+    assert.equal(/£45/.test(firstObjection.reply), false);
+    assert.equal(/Wise link|PayPal|bank transfer/.test(firstObjection.reply), false);
     assert.match(firstObjection.reply, /https:\/\/app\.diaspora-direct\.com/);
 
     const repeatedHistory = [
@@ -473,6 +478,360 @@ describe("WhatsApp enquiry replies", () => {
       assert.equal(result.handoff, false);
       assert.match(result.reply, /£45/);
       assert.equal(/Smith|8 years|\bDean\b/.test(result.reply), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not repeat payment options on follow up turns unless asked", async () => {
+    const first = fallbackEnquiryReply({
+      text: "Please buy groceries in Gweru tomorrow",
+      history: [{ direction: "inbound", body: "Please buy groceries in Gweru tomorrow" }],
+      details: {},
+    });
+    assert.match(first.reply, /£45/);
+    assert.match(first.reply, /Wise link/);
+    assert.match(first.reply, /PayPal/);
+    assert.match(first.reply, /bank transfer/);
+    assert.match(first.reply, /card/);
+
+    const history = [
+      { direction: "inbound", body: "Please buy groceries in Gweru tomorrow" },
+      { direction: "outbound", body: first.reply },
+      { direction: "inbound", body: "Thanks, I will book shortly" },
+    ];
+    assert.equal(shouldRepeatPaymentFacts({ text: "Thanks, I will book shortly", history }), false);
+
+    const follow = await generateEnquiryReply({
+      text: "Thanks, I will book shortly",
+      history,
+      details: { need: "buy groceries", city: "Gweru", timeline: "tomorrow" },
+    });
+    assert.equal(/Wise link|PayPal|bank transfer|\bcard\b/.test(follow.reply), false);
+    assert.equal(/£45/.test(follow.reply), false);
+    assert.match(follow.reply, /app\.diaspora-direct\.com/);
+
+    const asked = await generateEnquiryReply({
+      text: "How can I pay?",
+      history: [
+        ...history,
+        { direction: "outbound", body: follow.reply },
+        { direction: "inbound", body: "How can I pay?" },
+      ],
+      details: { need: "buy groceries", city: "Gweru", timeline: "tomorrow" },
+    });
+    assert.match(asked.reply, /Wise link/);
+    assert.match(asked.reply, /PayPal/);
+    assert.match(asked.reply, /bank transfer/);
+    assert.match(asked.reply, /card/);
+
+    const prompt = buildEnquirySystemPrompt({
+      firstReply: false,
+      repeatPaymentFacts: false,
+      challengeCount: 0,
+      allowEscalation: false,
+    });
+    assert.match(prompt, /Do not repeat Wise, PayPal, bank transfer, card, or the £45 fee/);
+  });
+
+  it("strips repeated payment lines from a Grok follow up reply", async () => {
+    process.env.WHATSAPP_AI_API_KEY = "test-ai-key";
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, opts) => {
+      assert.equal(Boolean(opts.signal), true);
+      const body = JSON.parse(opts.body);
+      assert.match(body.messages[0].content, /Do not repeat Wise, PayPal, bank transfer, card, or the £45 fee/);
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: "Thanks. You can book at https://app.diaspora-direct.com. The standard fee is £45 plus any costs, including errand or item costs such as groceries, bills, pharmacy, deliveries, family welfare checks, and other errands. You can pay by Wise link, PayPal, bank transfer, or card.",
+            },
+          }],
+        }),
+      };
+    };
+    try {
+      const result = await generateEnquiryReply({
+        text: "Thanks, I will book shortly",
+        history: [
+          { direction: "inbound", body: "Please buy groceries in Gweru tomorrow" },
+          { direction: "outbound", body: "Thank you. I have noted buy groceries in Gweru for tomorrow. The standard fee is £45 plus any costs, including errand or item costs such as groceries, bills, pharmacy, deliveries, family welfare checks, and other errands. You can pay by Wise link, PayPal, bank transfer, or card." },
+          { direction: "inbound", body: "Thanks, I will book shortly" },
+        ],
+        details: { need: "buy groceries", city: "Gweru", timeline: "tomorrow" },
+      });
+      assert.equal(/Wise link|PayPal|bank transfer|\bcard\b/.test(result.reply), false);
+      assert.equal(/£45/.test(result.reply), false);
+      assert.match(result.reply, /app\.diaspora-direct\.com/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+function createMemoryAdmin(seed = {}) {
+  const tables = {
+    whatsapp_messages: [...(seed.messages || [])],
+    whatsapp_threads: [...(seed.threads || [])],
+    whatsapp_settings: seed.settings || [{ id: 1, auto_reply_enabled: true }],
+    profiles: [...(seed.profiles || [])],
+    agents: [...(seed.agents || [])],
+    requests: [...(seed.requests || [])],
+    push_tokens: [...(seed.push_tokens || [])],
+  };
+  let nextId = 1;
+
+  function from(table) {
+    const state = {
+      filters: [],
+      action: "select",
+      payload: null,
+      patch: null,
+      orderBy: null,
+      limitN: null,
+    };
+
+    const run = async () => {
+      const rows = tables[table] || (tables[table] = []);
+      if (state.action === "insert") {
+        const incoming = Array.isArray(state.payload) ? state.payload : [state.payload];
+        const inserted = [];
+        for (const row of incoming) {
+          const conflict = rows.find((existing) => (
+            (row.telnyx_event_id && existing.telnyx_event_id === row.telnyx_event_id)
+            || (row.telnyx_message_id && existing.telnyx_message_id === row.telnyx_message_id)
+          ));
+          if (conflict) return { data: null, error: { code: "23505", message: "duplicate key" } };
+          const stored = {
+            id: `id-${nextId++}`,
+            created_at: row.created_at || new Date().toISOString(),
+            ...row,
+          };
+          rows.push(stored);
+          inserted.push(stored);
+        }
+        return { data: inserted, error: null };
+      }
+      if (state.action === "update") {
+        const updated = [];
+        for (const row of rows) {
+          if (!state.filters.every((fn) => fn(row))) continue;
+          Object.assign(row, state.patch);
+          updated.push(row);
+        }
+        return { data: updated, error: null };
+      }
+      if (state.action === "upsert") {
+        const row = state.payload;
+        const key = table === "whatsapp_threads" ? "phone_e164" : "id";
+        const existing = rows.find((item) => item[key] === row[key]);
+        if (existing) Object.assign(existing, row);
+        else rows.push({ ...row });
+        return { data: [existing || rows[rows.length - 1]], error: null };
+      }
+      let selected = rows.filter((row) => state.filters.every((fn) => fn(row)));
+      if (state.orderBy) {
+        const { col, ascending } = state.orderBy;
+        selected = [...selected].sort((a, b) => {
+          const av = a[col] || "";
+          const bv = b[col] || "";
+          return ascending ? String(av).localeCompare(String(bv)) : String(bv).localeCompare(String(av));
+        });
+      }
+      if (state.limitN != null) selected = selected.slice(0, state.limitN);
+      return { data: selected, error: null };
+    };
+
+    const api = {
+      select() { return api; },
+      insert(payload) { state.action = "insert"; state.payload = payload; return api; },
+      update(patch) { state.action = "update"; state.patch = patch; return api; },
+      upsert(payload) { state.action = "upsert"; state.payload = payload; return api; },
+      eq(col, val) { state.filters.push((row) => row[col] === val); return api; },
+      not(col, op, val) {
+        if (op === "is" && val == null) state.filters.push((row) => row[col] != null);
+        return api;
+      },
+      in(col, vals) { state.filters.push((row) => vals.includes(row[col])); return api; },
+      or() { return api; },
+      order(col, opts = {}) {
+        state.orderBy = { col, ascending: opts.ascending !== false };
+        return api;
+      },
+      limit(n) { state.limitN = n; return api; },
+      async maybeSingle() {
+        const result = await run();
+        if (result.error) return result;
+        return { data: (result.data || [])[0] || null, error: null };
+      },
+      then(resolve, reject) {
+        return run().then(resolve, reject);
+      },
+    };
+    return api;
+  }
+
+  return { from, tables };
+}
+
+function inboundEvent() {
+  return {
+    data: {
+      id: "evt-dup-1",
+      event_type: "message.received",
+      payload: {
+        id: "msg-dup-1",
+        from: { phone_number: "+447700900123" },
+        to: { phone_number: "+447778392915" },
+        body: {
+          type: "text",
+          foreign_id: "wamid.dup.1",
+          text: { body: "Please buy groceries in Gweru tomorrow" },
+        },
+      },
+    },
+  };
+}
+
+describe("WhatsApp inbound webhook deduplication", () => {
+  it("skips a retried inbound webhook and never sends a second auto reply", async () => {
+    process.env.TELNYX_WHATSAPP_ENABLED = "true";
+    process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED = "true";
+    process.env.TELNYX_API_KEY = "test-key";
+    process.env.TELNYX_WHATSAPP_NUMBER = "+447778392915";
+
+    const admin = createMemoryAdmin();
+    const sends = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      sends.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, json: async () => ({ data: { id: `out-${sends.length}` } }) };
+    };
+
+    try {
+      const first = await handleInbound(admin, inboundEvent());
+      assert.equal(first.inserted, true);
+      assert.equal(first.duplicate, undefined);
+      assert.equal(sends.length, 1);
+
+      const retry = await handleInbound(admin, inboundEvent());
+      assert.equal(retry.duplicate, true);
+      assert.equal(sends.length, 1);
+      assert.equal(admin.tables.whatsapp_messages.filter((row) => row.direction === "inbound").length, 1);
+      assert.equal(admin.tables.whatsapp_messages.filter((row) => row.origin === "auto_reply").length, 1);
+
+      const raced = createMemoryAdmin();
+      const racedSends = [];
+      globalThis.fetch = async (url, opts) => {
+        racedSends.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, json: async () => ({ data: { id: `race-${racedSends.length}` } }) };
+      };
+      const [left, right] = await Promise.all([
+        handleInbound(raced, inboundEvent()),
+        handleInbound(raced, inboundEvent()),
+      ]);
+      const duplicates = [left, right].filter((result) => result.duplicate);
+      assert.equal(duplicates.length, 1);
+      assert.equal(racedSends.length, 1);
+      assert.equal(raced.tables.whatsapp_messages.filter((row) => row.origin === "auto_reply").length, 1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("treats a unique insert conflict as a duplicate inbound delivery", async () => {
+    const admin = createMemoryAdmin({
+      messages: [{
+        id: "existing-1",
+        telnyx_event_id: "evt-dup-1",
+        telnyx_message_id: "msg-dup-1",
+        wamid: "wamid.dup.1",
+        direction: "inbound",
+        created_at: "2026-12-21T02:00:00.000Z",
+      }],
+    });
+    const duplicate = await insertInboundWhatsAppMessage(admin, {
+      telnyx_event_id: "evt-dup-1",
+      telnyx_message_id: "msg-dup-1",
+      wamid: "wamid.dup.1",
+      from_number: "+447700900123",
+      body: "Please buy groceries in Gweru tomorrow",
+    });
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(admin.tables.whatsapp_messages.length, 1);
+
+    const conflictAdmin = {
+      from() {
+        const api = {
+          select() { return api; },
+          insert() { return api; },
+          eq() { return api; },
+          limit() { return api; },
+          async maybeSingle() {
+            return { data: null, error: { code: "23505", message: "duplicate key" } };
+          },
+          then(resolve, reject) {
+            return Promise.resolve({ data: [], error: null }).then(resolve, reject);
+          },
+        };
+        return api;
+      },
+    };
+    const conflict = await insertInboundWhatsAppMessage(conflictAdmin, {
+      telnyx_event_id: "evt-race-1",
+      telnyx_message_id: "msg-race-1",
+      wamid: "wamid.race.1",
+      body: "Hello",
+    });
+    assert.equal(conflict.duplicate, true);
+  });
+
+  it("does not send another auto reply when one already exists after the inbound message", async () => {
+    process.env.TELNYX_WHATSAPP_ENABLED = "true";
+    process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED = "true";
+    process.env.TELNYX_API_KEY = "test-key";
+    process.env.TELNYX_WHATSAPP_NUMBER = "+447778392915";
+
+    const inboundAt = "2026-12-21T02:00:00.000Z";
+    const admin = createMemoryAdmin({
+      messages: [
+        {
+          id: "in-1",
+          direction: "inbound",
+          origin: "api",
+          from_number: "+447700900123",
+          to_number: "+447778392915",
+          body: "Please buy groceries in Gweru tomorrow",
+          created_at: inboundAt,
+        },
+        {
+          id: "out-1",
+          direction: "outbound",
+          origin: "auto_reply",
+          from_number: "+447778392915",
+          to_number: "+447700900123",
+          body: "Thank you. I have noted groceries in Gweru for tomorrow.",
+          created_at: "2026-12-21T02:00:24.000Z",
+        },
+      ],
+    });
+    const sends = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      sends.push({ url, body: JSON.parse(opts.body) });
+      return { ok: true, json: async () => ({ data: { id: "out-2" } }) };
+    };
+    try {
+      const result = await maybeAutoReply(admin, {
+        direction: "inbound",
+        from_number: "+447700900123",
+        body: "Please buy groceries in Gweru tomorrow",
+        created_at: inboundAt,
+      });
+      assert.equal(result.skipped, "already replied");
+      assert.equal(sends.length, 0);
     } finally {
       globalThis.fetch = originalFetch;
     }
