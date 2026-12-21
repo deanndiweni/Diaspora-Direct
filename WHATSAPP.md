@@ -63,6 +63,8 @@ Enquiry auto replies send only when all of these are true:
 
 A conversation pauses when Dean replies from the WhatsApp Business app, when an admin replies in the app, or when an enquiry is handed to Dean. Resume it from the request or client admin screen.
 
+The enquiry bot remembers the client's name, what they need, the city or town, and the timeline, including dates such as 15 January 2027. It answers price, payment, and coverage questions without asking again for details already given. If a client says they already provided those details, the bot apologises, hands the thread to Dean, and pauses auto replies.
+
 ## Contact and follow ups
 
 Admins can contact a client from the client or request screen by WhatsApp or email. If the client has no phone number, email is selected automatically.
