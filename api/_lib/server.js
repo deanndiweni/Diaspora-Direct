@@ -2,7 +2,7 @@
 // endpoints by Vercel because the folder name starts with an underscore.
 import { createClient } from "@supabase/supabase-js";
 import { pushToProfiles, pushToAdmins, pushToAgent, pushToApprovedAgents } from "./push.js";
-import { sendEmail } from "./email.js";
+import { sendEmail, emailRecipients } from "./email.js";
 import { sendOrderUpdate } from "./contact.js";
 
 export { pushToProfiles, pushToAdmins, pushToAgent, pushToApprovedAgents };
@@ -58,8 +58,12 @@ export const money = (n) => "£" + Number(n || 0).toFixed(2);
 
 export { sendEmail };
 
+export function adminNotifyRecipients() {
+  return emailRecipients(process.env.ADMIN_NOTIFY_EMAIL);
+}
+
 export async function emailAdmin(subject, text) {
-  return sendEmail({ to: process.env.ADMIN_NOTIFY_EMAIL, subject, text });
+  return sendEmail({ to: adminNotifyRecipients(), subject, text });
 }
 
 async function clientContact(admin, clientId) {

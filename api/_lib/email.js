@@ -1,10 +1,27 @@
 // Outbound email via Resend. Without RESEND_API_KEY, emails are skipped and
 // logged so local and preview environments never break.
+export function emailRecipients(to) {
+  const values = Array.isArray(to) ? to : [to];
+  const seen = new Set();
+  const recipients = [];
+  for (const value of values) {
+    for (const part of String(value || "").split(/[,;]/)) {
+      const email = part.trim();
+      const key = email.toLowerCase();
+      if (!email || seen.has(key)) continue;
+      seen.add(key);
+      recipients.push(email);
+    }
+  }
+  return recipients;
+}
+
 export async function sendEmail({ to, subject, text }) {
-  if (!to) return { skipped: "no recipient" };
+  const recipients = emailRecipients(to);
+  if (!recipients.length) return { skipped: "no recipient" };
   const key = process.env.RESEND_API_KEY;
   if (!key) {
-    console.log("Email skipped (RESEND_API_KEY not set):", subject, "->", to);
+    console.log("Email skipped (RESEND_API_KEY not set):", subject, "->", recipients.join(", "));
     return { skipped: "not configured" };
   }
   const from = process.env.EMAIL_FROM || "Diaspora Direct <hello@diaspora-direct.com>";
@@ -16,7 +33,7 @@ export async function sendEmail({ to, subject, text }) {
     const resp = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from, to: [to], subject, text, html, reply_to: process.env.EMAIL_REPLY_TO || undefined }),
+      body: JSON.stringify({ from, to: recipients, subject, text, html, reply_to: process.env.EMAIL_REPLY_TO || undefined }),
     });
     if (!resp.ok) {
       console.error("Email failed", resp.status, await resp.text());
