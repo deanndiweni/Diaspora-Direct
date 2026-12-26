@@ -11,7 +11,16 @@ import {
   verifyTelnyxSignature,
   webhookConfigured,
 } from "./_lib/telnyx.js";
-import { maybeAutoReply, pauseThread, upsertThread } from "./_lib/whatsapp-enquiry.js";
+import {
+  conversationHistory,
+  conversationNeedsHandoff,
+  loadThread,
+  maybeAutoReply,
+  pauseThread,
+  shouldSendWhatsAppAdminEmail,
+  upsertThread,
+  whatsappEmailAllMessagesEnabled,
+} from "./_lib/whatsapp-enquiry.js";
 
 export const config = {
   api: { bodyParser: false },
@@ -76,20 +85,15 @@ export async function handleInbound(admin, event) {
   });
 
   const who = party.profile?.full_name || from || "WhatsApp";
-  await Promise.all([
-    pushToAdmins(admin, {
-      title: `WhatsApp from ${who}`,
-      body: String(text || "New WhatsApp message").slice(0, 140),
-      data: request ? { requestId: request.id } : {},
-    }),
-    emailAdmin(
-      `WhatsApp from ${who}`,
-      `${who} wrote on WhatsApp:\n\n${text || "[no text]"}\n\nReply from WhatsApp or the admin screen in the app.`
-    ),
-  ]);
+  await pushToAdmins(admin, {
+    title: `WhatsApp from ${who}`,
+    body: String(text || "New WhatsApp message").slice(0, 140),
+    data: request ? { requestId: request.id } : {},
+  });
 
+  let autoReply = null;
   if (!party.agent || party.client) {
-    await maybeAutoReply(admin, {
+    autoReply = await maybeAutoReply(admin, {
       direction: "inbound",
       from_number: from,
       body: text,
@@ -100,7 +104,47 @@ export async function handleInbound(admin, event) {
       client_name: party.client?.full_name || "",
     });
   }
+
+  try {
+    await notifyWhatsAppAdminByEmail(admin, {
+      phone: from,
+      who,
+      text,
+      handoff: Boolean(autoReply && autoReply.handoff),
+    });
+  } catch (e) {
+    console.error("WhatsApp admin email failed", e);
+  }
   return saved;
+}
+
+export async function notifyWhatsAppAdminByEmail(admin, { phone, who, text, handoff = false } = {}) {
+  const history = await conversationHistory(admin, phone);
+  const escalation = Boolean(handoff) || conversationNeedsHandoff({ text, history });
+  const allMessages = whatsappEmailAllMessagesEnabled();
+  const thread = await loadThread(admin, phone);
+  if (!shouldSendWhatsAppAdminEmail({
+    allMessages,
+    escalation,
+    lastEmailAt: thread?.last_admin_email_at || null,
+    lastEscalationEmailAt: thread?.last_escalation_email_at || null,
+  })) {
+    return { skipped: escalation || allMessages ? "cooldown" : "not needed" };
+  }
+
+  const subject = escalation ? `WhatsApp handover: ${who}` : `WhatsApp from ${who}`;
+  const body = escalation
+    ? `${who} asked for a manager or needs a handover on WhatsApp.\n\n${text || "[no text]"}\n\nReply from WhatsApp or the admin screen in the app.`
+    : `${who} wrote on WhatsApp:\n\n${text || "[no text]"}\n\nReply from WhatsApp or the admin screen in the app.`;
+  const result = await emailAdmin(subject, body);
+  if (result?.sent) {
+    const now = new Date().toISOString();
+    await upsertThread(admin, phone, {
+      last_admin_email_at: now,
+      ...(escalation ? { last_escalation_email_at: now } : {}),
+    });
+  }
+  return { ...result, escalation };
 }
 
 async function handleEcho(admin, event) {

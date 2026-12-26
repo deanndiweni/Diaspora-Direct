@@ -38,4 +38,4 @@ serverless functions in /api creating and verifying the session. Still to do:
 
 The terms and privacy pages are drafts and are linked from the sign-up form and the client profile screen.
 
-WhatsApp Business through Telnyx is documented in [WHATSAPP.md](WHATSAPP.md). Apply the WhatsApp migrations, add the Telnyx environment variables in Vercel, and set the webhook URL to `https://app.diaspora-direct.com/api/telnyx-whatsapp`.
+WhatsApp Business through Telnyx is documented in [WHATSAPP.md](WHATSAPP.md). Apply the WhatsApp migrations, add the Telnyx environment variables in Vercel, and set the webhook URL to `https://app.diaspora-direct.com/api/telnyx-whatsapp`. Routine inbound WhatsApp messages stay in the app and push notifications; admin email is reserved for handovers unless all message emails are opted in.

@@ -19,15 +19,17 @@ export const ENQUIRY_FACTS = {
   fee: "The standard fee is £45 plus any costs, including errand or item costs such as groceries, bills, pharmacy, deliveries, family welfare checks, and other errands.",
   coverage: "We cover all over Zimbabwe, including Harare, Bulawayo, Mutare, Gweru, Masvingo, and beyond, with photo or video proof delivered within 24 hours.",
   payment: "You can pay by Wise link, PayPal, bank transfer, or card.",
-  booking: "You can book at https://app.diaspora-direct.com, also on the App Store and Google Play, or confirm the exact errand, city, and date so we can send a quote and payment link right away.",
+  booking: "You can book in the Diaspora Direct app at https://app.diaspora-direct.com, also on the App Store and Google Play.",
   handover: "Our manager Dean can take it from here and reply in this chat.",
   privacy: "We keep personal and internal details private.",
+  teamShortly: "Someone from the Diaspora Direct team will respond shortly.",
 };
 
 const SENSITIVE = /\b(funeral|burial|died|death|passed away|hospital|emergency|ambulance|lawyer|legal|court)\b/i;
 const PRICE = /\b(price|cost|fee|how much|charge|quote)\b/i;
 const PAY = /\b(pay|payment|paypal|wise|card|bank transfer|transfer)\b/i;
 const COVER = /\b(cover|coverage|where do you|which cities|do you cover)\b/i;
+const BOOK = /\b(book|booking|app store|google play|sign up|signup)\b/i;
 const PUSHBACK = /\b((i have|i've|i already) (just )?(told|gave|given|said)|just told you|already (told|gave|given|said)|i told you|as i (said|mentioned)|like i said)\b/i;
 const CHALLENGE = /\b(too expensive|too much|too costly|cheaper|discount|rip off|ripoff|not worth|waste of money|not sure|not convinced|don't trust|do not trust|scam|think about it|maybe later|not interested|no thanks|why should i|this is ridiculous|not helpful|you keep asking|stop asking|i don't want to book|i do not want to book|won't pay|will not pay|can't afford|cannot afford|still not happy|that is not good enough|that's not good enough)\b/i;
 const MANAGER_REQUEST = /\b((speak|talk|chat) (to|with) (a |the )?(manager|supervisor)|((want|need|insist on) (a |the )?manager)|put me through|transfer me to (a |the )?manager|speak to dean|talk to dean|speak with dean)\b/i;
@@ -36,6 +38,8 @@ const DEAN_SURNAME_LEAK = /\bDean\s+[A-Z][a-z]{1,30}\b/;
 const CONFIDENTIAL_LEAK = /\b(founded in|operating since|since 19\d{2}|since 20\d{2}|for \d+ years|years in business|team of \d+|\d+\s+[A-Za-z]+\s+(street|road|avenue|lane|close|drive))\b/i;
 const ESCALATION_THRESHOLD = 2;
 export const AI_REPLY_TIMEOUT_MS = 11000;
+export const WHATSAPP_ALL_MESSAGES_EMAIL_COOLDOWN_MS = 30 * 60 * 1000;
+export const WHATSAPP_ESCALATION_EMAIL_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const PAYMENT_OR_FEE_MENTION = /£\s*45|\b(wise|paypal|bank transfer|card)\b/i;
 
 const CITY_NAMES = [
@@ -90,6 +94,39 @@ const TIMELINE_PATTERNS = [
 
 export function autoReplyEnvEnabled() {
   return process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED === "true";
+}
+
+export function whatsappEmailAllMessagesEnabled() {
+  return process.env.TELNYX_WHATSAPP_EMAIL_ALL_MESSAGES === "true";
+}
+
+export function looksLikeSensitiveHandoff(text) {
+  return SENSITIVE.test(String(text || ""));
+}
+
+export function conversationNeedsHandoff({ text, history = [] } = {}) {
+  return looksLikeSensitiveHandoff(text) || shouldOfferManager({ text, history });
+}
+
+function emailCooldownElapsed(lastEmailAt, cooldownMs, now) {
+  if (!lastEmailAt) return true;
+  const last = new Date(lastEmailAt).getTime();
+  if (!Number.isFinite(last)) return true;
+  return now - last >= cooldownMs;
+}
+
+export function shouldSendWhatsAppAdminEmail({
+  allMessages = false,
+  escalation = false,
+  lastEmailAt = null,
+  lastEscalationEmailAt = null,
+  now = Date.now(),
+} = {}) {
+  if (escalation) {
+    return emailCooldownElapsed(lastEscalationEmailAt, WHATSAPP_ESCALATION_EMAIL_COOLDOWN_MS, now);
+  }
+  if (!allMessages) return false;
+  return emailCooldownElapsed(lastEmailAt, WHATSAPP_ALL_MESSAGES_EMAIL_COOLDOWN_MS, now);
 }
 
 export function sanitizeWhatsAppCopy(text) {
@@ -199,9 +236,21 @@ export function shouldOfferManager({ text, history = [] } = {}) {
   return conversationChallengeCount(history, text) >= ESCALATION_THRESHOLD;
 }
 
-export function asksAboutPriceQuoteOrPayment(text) {
+export function asksAboutPriceOrQuote(text) {
   const raw = String(text || "");
-  return PRICE.test(raw) || PAY.test(raw) || /\bquote\b/i.test(raw);
+  return PRICE.test(raw) || /\bquote\b/i.test(raw);
+}
+
+export function asksAboutPayment(text) {
+  return PAY.test(String(text || ""));
+}
+
+export function asksAboutBooking(text) {
+  return BOOK.test(String(text || ""));
+}
+
+export function asksAboutPriceQuoteOrPayment(text) {
+  return asksAboutPriceOrQuote(text) || asksAboutPayment(text);
 }
 
 export function historyMentionsPaymentOrFee(history = []) {
@@ -210,32 +259,36 @@ export function historyMentionsPaymentOrFee(history = []) {
   ));
 }
 
-export function shouldRepeatPaymentFacts({ text, history = [] } = {}) {
-  if (asksAboutPriceQuoteOrPayment(text)) return true;
-  return !historyMentionsPaymentOrFee(history);
+export function shouldRepeatPaymentFacts({ text } = {}) {
+  return asksAboutPriceQuoteOrPayment(text);
 }
 
-function paymentCloseOptions({ text, history = [] } = {}) {
-  const repeat = shouldRepeatPaymentFacts({ text, history });
-  return { includeFee: repeat, includeCoverage: true, includePayment: repeat };
-}
-
-export function stripRepeatedPaymentFacts(reply, { text, history = [] } = {}) {
-  const clean = sanitizeWhatsAppCopy(reply);
-  if (!clean || shouldRepeatPaymentFacts({ text, history })) return clean;
-  return sanitizeWhatsAppCopy(
-    clean
+export function stripRepeatedPaymentFacts(reply, { text } = {}) {
+  let clean = sanitizeWhatsAppCopy(reply);
+  if (!clean) return clean;
+  if (!asksAboutPayment(text)) {
+    clean = clean
       .replace(ENQUIRY_FACTS.payment, "")
+      .replace(/You can pay by Wise link, PayPal, bank transfer, or card\.?/gi, "");
+  }
+  if (!asksAboutPriceOrQuote(text)) {
+    clean = clean
       .replace(ENQUIRY_FACTS.fee, "")
-      .replace(/You can pay by Wise link, PayPal, bank transfer, or card\.?/gi, "")
-      .replace(/The standard fee is £45 plus any costs[^.]*\./gi, "")
-  );
+      .replace(/The standard fee is £45 plus any costs[^.]*\./gi, "");
+  }
+  if (!asksAboutBooking(text)) {
+    clean = clean
+      .replace(ENQUIRY_FACTS.booking, "")
+      .replace(/You can book[^.]*\./gi, "")
+      .replace(/https?:\/\/app\.diaspora-direct\.com\/?/gi, "");
+  }
+  return sanitizeWhatsAppCopy(clean);
 }
 
 function looksLikeQuestionOnly(text) {
   const raw = String(text || "").trim();
   if (!raw) return true;
-  if (PRICE.test(raw) || PAY.test(raw) || COVER.test(raw)) return true;
+  if (PRICE.test(raw) || PAY.test(raw) || COVER.test(raw) || BOOK.test(raw)) return true;
   if (looksLikeConfidentialQuestion(raw) || looksLikeChallenge(raw) || looksLikeManagerRequest(raw)) return true;
   if (/^(hi|hello|hey|thanks|thank you|ok|okay)[\s,!.]*$/i.test(raw)) return true;
   return false;
@@ -316,9 +369,8 @@ function detailsFromHistory(history, details) {
 
 function missingDetails(details) {
   const missing = [];
-  if (!details.need) missing.push("what you need done");
-  if (!details.city) missing.push("the city or town in Zimbabwe");
-  if (!details.timeline) missing.push("your timeline");
+  if (!details.need) missing.push("what you need help with");
+  if (!details.city) missing.push("which city or town in Zimbabwe");
   return missing;
 }
 
@@ -342,7 +394,13 @@ function lastOutboundReply(history) {
 
 function alreadySummarised(history) {
   return (history || []).some((message) => (
-    message?.direction === "outbound" && /I have noted/i.test(String(message.body || ""))
+    message?.direction === "outbound" && /I have noted|the team can pick this up/i.test(String(message.body || ""))
+  ));
+}
+
+function alreadySaidTeamWillRespond(history) {
+  return (history || []).some((message) => (
+    message?.direction === "outbound" && /will respond shortly/i.test(String(message.body || ""))
   ));
 }
 
@@ -365,29 +423,39 @@ function openReply(body, { firstName: name, firstReply }) {
 }
 
 function summarySentence(details) {
-  return `I have noted ${details.need} in ${details.city} for ${details.timeline}.`;
-}
-
-function closingFacts({ includeFee = true, includeCoverage = true, includePayment = true } = {}) {
-  return [
-    includeFee ? ENQUIRY_FACTS.fee : "",
-    includeCoverage ? ENQUIRY_FACTS.coverage : "",
-    includePayment ? ENQUIRY_FACTS.payment : "",
-    ENQUIRY_FACTS.booking,
-  ].filter(Boolean).join(" ");
-}
-
-function completeClose(options = {}) {
-  return closingFacts(options);
+  if (details.need && details.city && details.timeline) {
+    return `I have noted ${details.need} in ${details.city} for ${details.timeline}.`;
+  }
+  if (details.need && details.city) {
+    return `I have noted ${details.need} in ${details.city}.`;
+  }
+  if (details.need) return `I have noted ${details.need}.`;
+  if (details.city) return `I have noted ${details.city}.`;
+  return "";
 }
 
 function missingPrompt(missing) {
   if (!missing.length) return "";
-  return `Please tell me ${joinList(missing)}. ${ENQUIRY_FACTS.booking}`;
+  return `If you like, you can tell me ${joinList(missing)}.`;
 }
 
-function confidentialDeflection({ name, firstReply, greeting, closeOptions }) {
-  const body = `${ENQUIRY_FACTS.privacy} ${ENQUIRY_FACTS.business} ${closingFacts(closeOptions)}`;
+function acknowledgementLead(history, firstReply) {
+  if (!firstReply || alreadySaidTeamWillRespond(history)) return "";
+  return `Thank you for messaging Diaspora Direct. ${ENQUIRY_FACTS.teamShortly}`;
+}
+
+function askedFacts(text) {
+  return [
+    asksAboutPriceOrQuote(text) ? `${ENQUIRY_FACTS.fee} We confirm the final cost before any work begins.` : "",
+    asksAboutPayment(text) ? ENQUIRY_FACTS.payment : "",
+    COVER.test(String(text || "")) ? ENQUIRY_FACTS.coverage : "",
+    asksAboutBooking(text) ? ENQUIRY_FACTS.booking : "",
+  ].filter(Boolean).join(" ");
+}
+
+function confidentialDeflection({ name, firstReply, greeting, history }) {
+  const lead = acknowledgementLead(history, firstReply);
+  const body = [lead, ENQUIRY_FACTS.privacy, ENQUIRY_FACTS.business, "How can we help with something in Zimbabwe?"].filter(Boolean).join(" ");
   return {
     reply: sanitizeWhatsAppCopy(firstReply
       ? openReply(body, { firstName: name, firstReply })
@@ -397,12 +465,9 @@ function confidentialDeflection({ name, firstReply, greeting, closeOptions }) {
   };
 }
 
-function managerOfferReply(details, greeting, { firstName: name, firstReply }, closeOptions = {}) {
-  const known = details.need && details.city && details.timeline
-    ? ` ${summarySentence(details)}`
-    : "";
-  const fee = closeOptions.includeFee === false ? "" : ` ${ENQUIRY_FACTS.fee}`;
-  const body = `I understand.${known} I can pass you to our manager Dean, who will reply here shortly. If you would still like to book,${fee} ${ENQUIRY_FACTS.booking}`;
+function managerOfferReply(details, greeting, { firstName: name, firstReply }) {
+  const known = summarySentence(details);
+  const body = `I understand.${known ? ` ${known}` : ""} I can pass you to our manager Dean, who will reply here shortly.`;
   return {
     reply: sanitizeWhatsAppCopy(firstReply
       ? openReply(body, { firstName: name, firstReply })
@@ -412,14 +477,10 @@ function managerOfferReply(details, greeting, { firstName: name, firstReply }, c
   };
 }
 
-function objectionClose(details, greeting, { firstName: name, firstReply }, { apologise = false, closeOptions } = {}) {
-  const known = details.need && details.city && details.timeline
-    ? ` ${summarySentence(details)}`
-    : "";
-  const missing = missingDetails(details);
-  const ask = missing.length ? ` ${missingPrompt(missing)}` : "";
+function objectionReply(details, greeting, { firstName: name, firstReply }, { apologise = false } = {}) {
+  const known = summarySentence(details);
   const sorry = apologise ? "I am sorry about that." : "I understand.";
-  const body = `${sorry}${known} ${closingFacts(closeOptions)}${ask}`.replace(/\s+/g, " ").trim();
+  const body = `${sorry}${known ? ` ${known}` : ""} I am here if you would like to share a little more, and the team can continue with you in this chat.`.replace(/\s+/g, " ").trim();
   return {
     reply: sanitizeWhatsAppCopy(firstReply
       ? openReply(body, { firstName: name, firstReply })
@@ -444,7 +505,7 @@ export function applyEnquiryGuardrails(reply, { text, history = [], details = {}
       name,
       firstReply,
       greeting,
-      closeOptions: paymentCloseOptions({ text, history }),
+      history,
     });
     return { reply: safe.reply, rewritten: true, handoff: false };
   }
@@ -454,18 +515,12 @@ export function applyEnquiryGuardrails(reply, { text, history = [], details = {}
   return { reply: clean, rewritten: false, handoff: allowDean && /\bdean\b/i.test(clean) };
 }
 
-function finishReply(reply, details, history, greeting, closeOptions) {
+function finishReply(reply, details, history, greeting) {
   const clean = sanitizeWhatsAppCopy(reply);
   const previous = lastOutboundReply(history);
   if (previous && clean === previous) {
-    if (details.need && details.city && details.timeline) {
-      const variant = sanitizeWhatsAppCopy(
-        `${greeting}Whenever you are ready, ${ENQUIRY_FACTS.booking}`
-      );
-      if (variant !== previous) return { reply: variant, handoff: false, details };
-    }
     const variant = sanitizeWhatsAppCopy(
-      `${greeting}I am here to help you book. ${closingFacts(closeOptions)}`
+      `${greeting}I am still here if you would like to share a little more about what you need.`
     );
     if (variant !== previous) return { reply: variant, handoff: false, details };
   }
@@ -481,12 +536,12 @@ export function fallbackEnquiryReply({ text, history = [], details = {}, clientN
   const incoming = String(text || "").trim();
   const missing = missingDetails(extracted);
   const complete = missing.length === 0;
-  const closeOptions = paymentCloseOptions({ text: incoming, history });
-  const facts = closingFacts(closeOptions);
   const replyContext = { firstName: name, firstReply };
+  const lead = acknowledgementLead(history, firstReply);
+  const facts = askedFacts(incoming);
 
   if (looksLikeConfidentialQuestion(incoming)) {
-    const safe = confidentialDeflection({ name, firstReply, greeting, closeOptions });
+    const safe = confidentialDeflection({ name, firstReply, greeting, history });
     return { ...safe, details: extracted };
   }
 
@@ -502,96 +557,61 @@ export function fallbackEnquiryReply({ text, history = [], details = {}, clientN
   }
 
   if (shouldOfferManager({ text: incoming, history })) {
-    return managerOfferReply(extracted, greeting, replyContext, closeOptions);
+    return managerOfferReply(extracted, greeting, replyContext);
   }
 
   if (looksLikeChallenge(incoming)) {
-    return objectionClose(extracted, greeting, replyContext, {
+    return objectionReply(extracted, greeting, replyContext, {
       apologise: looksLikePushback(incoming),
-      closeOptions,
     });
   }
 
-  if (PRICE.test(incoming)) {
-    const answer = `${ENQUIRY_FACTS.fee} We confirm the final cost before any work begins. ${ENQUIRY_FACTS.coverage} ${ENQUIRY_FACTS.payment}`;
+  if (PRICE.test(incoming) || PAY.test(incoming) || COVER.test(incoming) || BOOK.test(incoming)) {
+    const payNote = PAY.test(incoming) ? " If you already have a payment reference, send it here and we will match it." : "";
     const follow = complete
-      ? `${summarySentence(extracted)} ${completeClose({ includeFee: false, includeCoverage: false, includePayment: false })}`
+      ? `${summarySentence(extracted)} The team can pick this up with you here.`
       : missingPrompt(missing);
     return finishReply(
-      openReply(`${answer} ${follow}`, replyContext),
+      openReply([lead, facts + payNote, follow].filter(Boolean).join(" "), replyContext),
       extracted,
       history,
-      greeting,
-      closeOptions
-    );
-  }
-
-  if (PAY.test(incoming)) {
-    const answer = `${ENQUIRY_FACTS.payment} ${ENQUIRY_FACTS.fee} If you already have a payment reference, send it here and we will match it.`;
-    const follow = complete
-      ? `${summarySentence(extracted)} ${ENQUIRY_FACTS.booking}`
-      : missingPrompt(missing);
-    return finishReply(
-      openReply(`${answer} ${follow}`, replyContext),
-      extracted,
-      history,
-      greeting,
-      closeOptions
-    );
-  }
-
-  if (COVER.test(incoming)) {
-    const paymentBits = closeOptions.includePayment
-      ? ` ${ENQUIRY_FACTS.fee} ${ENQUIRY_FACTS.payment}`
-      : "";
-    const answer = `${ENQUIRY_FACTS.coverage} ${ENQUIRY_FACTS.business}${paymentBits}`;
-    const follow = complete
-      ? `${summarySentence(extracted)} ${completeClose({ includeFee: false, includeCoverage: false, includePayment: false })}`
-      : missingPrompt(missing);
-    return finishReply(
-      openReply(`${answer} ${follow}`, replyContext),
-      extracted,
-      history,
-      greeting,
-      closeOptions
+      greeting
     );
   }
 
   if (missing.length) {
-    const intro = firstReply
-      ? `Thank you for messaging Diaspora Direct. ${ENQUIRY_FACTS.business} ${facts}`
-      : (name ? `Thank you ${name}.` : "Thank you.");
+    const intro = lead || (name ? `Thank you ${name}.` : "Thank you.");
     return finishReply(
       openReply(`${intro} ${missingPrompt(missing)}`, replyContext),
       extracted,
       history,
-      greeting,
-      closeOptions
+      greeting
     );
   }
 
-  if (complete && alreadySummarised(history) && !PRICE.test(incoming) && !PAY.test(incoming) && !COVER.test(incoming)) {
+  if (complete && alreadySummarised(history)) {
+    const still = extracted.timeline
+      ? `I still have ${extracted.need} in ${extracted.city} for ${extracted.timeline}.`
+      : `I still have ${extracted.need} in ${extracted.city}.`;
     return finishReply(
       openReply(
-        `Thank you. I still have ${extracted.need} in ${extracted.city} for ${extracted.timeline}. ${ENQUIRY_FACTS.booking}`,
+        `Thank you. ${still} The team can continue from here whenever you are ready.`,
         replyContext
       ),
       extracted,
       history,
-      greeting,
-      closeOptions
+      greeting
     );
   }
 
   return finishReply(
     openReply(
-      `Thank you. ${summarySentence(extracted)} ${completeClose(closeOptions)}`,
+      [lead || "Thank you.", summarySentence(extracted), "The team can pick this up with you here."].filter(Boolean).join(" "),
       replyContext
     ),
     extracted,
     history,
-    greeting,
-    closeOptions
+    greeting
   );
 }
 
@@ -605,39 +625,43 @@ export function buildEnquirySystemPrompt({
   clientName = "",
   challengeCount = 0,
   allowEscalation = false,
-  repeatPaymentFacts = true,
+  askedAboutPrice = false,
+  askedAboutPayment = false,
+  askedAboutBooking = false,
 } = {}) {
   return [
     "You reply as Diaspora Direct on WhatsApp, using Grok.",
     "Use a warm, clear human tone. Use GBP only. Do not use hyphens or dashes as punctuation.",
     "Never invent prices, timelines, coverage, or policies.",
-    "Try your best to close every enquiry into a confirmed booking before any handover.",
+    "Do not sell, push for a booking or payment, or try to close the enquiry.",
+    "Warmly acknowledge the sender and keep a simple, helpful, natural dialogue.",
+    firstReply
+      ? "This is the first reply, so you may open with Hello or Hi and their first name. Mention that someone from the Diaspora Direct team will respond shortly."
+      : "This is not the first reply, so do not open with Hello. Do not repeat that someone will respond shortly.",
     `Facts you may use: ${ENQUIRY_FACTS.business} Website ${ENQUIRY_FACTS.website}. App ${ENQUIRY_FACTS.bookingUrl}.`,
-    ENQUIRY_FACTS.fee,
     ENQUIRY_FACTS.coverage,
-    ENQUIRY_FACTS.payment,
-    ENQUIRY_FACTS.booking,
-    "Quote clearly in GBP only.",
-    repeatPaymentFacts
-      ? "Share payment options when relevant."
-      : "Payment methods and the £45 fee were already mentioned earlier in this conversation. Do not repeat Wise, PayPal, bank transfer, card, or the £45 fee unless the client asks about pricing, a quote, or how to pay.",
-    "Guide the client toward booking, or toward confirming the exact errand, city, and date so we can send a quote and payment link right away.",
-    "Collect what they need done, the city or town in Zimbabwe, and the timeline.",
+    askedAboutPrice
+      ? `${ENQUIRY_FACTS.fee} Quote clearly in GBP only because they asked about pricing.`
+      : "Do not mention the £45 fee, a quote, or pricing unless they ask about price, cost, fee, or a quote.",
+    askedAboutPayment
+      ? `${ENQUIRY_FACTS.payment} Share payment methods only because they asked how to pay.`
+      : "Do not mention Wise, PayPal, bank transfer, card, payment links, or payment methods unless they ask how to pay.",
+    askedAboutBooking
+      ? ENQUIRY_FACTS.booking
+      : "Do not share the booking link or invite them to book unless they ask how to book.",
+    "You may gather helpful context such as what they need and where in Zimbabwe, in a relaxed conversational way.",
     "Never ask again for a detail the client has already given.",
-    "If they ask about price, payment, or coverage, answer the question helpfully and keep guiding toward the booking.",
-    "If need, city, and timeline are all known, summarise those details and share the booking link.",
-    firstReply ? "This is the first reply, so you may open with Hello or Hi and their first name." : "This is not the first reply, so do not open with Hello.",
+    "If they ask about price, payment, coverage, or booking, answer the question helpfully without pushing the next sale step.",
+    "If they have shared what they need or where in Zimbabwe, acknowledge it naturally.",
     "Never send the same reply twice in a row.",
-    "Do not escalate on a first question or mild hesitation. Answer objections helpfully and keep guiding toward closing the booking.",
+    "Do not escalate on a first question or mild hesitation. Answer calmly and keep the conversation going.",
     `The client has raised ${challengeCount} challenge${challengeCount === 1 ? "" : "s"} or objection${challengeCount === 1 ? "" : "s"} in this conversation.`,
     allowEscalation
       ? "The client has challenged more than once or explicitly asked for a manager. You may politely offer to pass them to our manager Dean. Use the first name Dean only."
-      : "Do not mention Dean, a manager, or a handover yet. Keep closing the booking.",
-    "If you offer Dean, say so clearly and stop selling.",
+      : "Do not mention Dean, a manager, or a handover yet.",
+    "If you offer Dean, say so clearly and stop the sales conversation.",
     "Never reveal confidential, private, or internal information. Never output any surname. Never share a personal, home, street, or office address. Never say how long Diaspora Direct has been operating, the company age, founding date, revenue, team size, or other internal business details.",
-    repeatPaymentFacts
-      ? "If asked about those topics, say we keep personal and internal details private, then redirect warmly to the errand, the £45 plus costs pricing, 24 hour proof, and payment options."
-      : "If asked about those topics, say we keep personal and internal details private, then redirect warmly to the errand, 24 hour proof, and the booking link.",
+    "If asked about those topics, say we keep personal and internal details private, then redirect warmly to how Diaspora Direct can help in Zimbabwe.",
     "For funeral enquiries or other sensitive cases, hand over to Dean.",
     "Keep replies short.",
     clientName ? `The client's first name is ${clientName}.` : "",
@@ -653,14 +677,15 @@ async function aiEnquiryReply({ text, history, details, clientName }) {
   const firstReply = isFirstReply(history);
   const challengeCount = conversationChallengeCount(history, text);
   const allowEscalation = shouldOfferManager({ text, history }) || SENSITIVE.test(text);
-  const repeatPaymentFacts = shouldRepeatPaymentFacts({ text, history });
   const system = buildEnquirySystemPrompt({
     firstReply,
     details,
     clientName,
     challengeCount,
     allowEscalation,
-    repeatPaymentFacts,
+    askedAboutPrice: asksAboutPriceOrQuote(text),
+    askedAboutPayment: asksAboutPayment(text),
+    askedAboutBooking: asksAboutBooking(text),
   });
   const messages = [
     { role: "system", content: system },
@@ -701,7 +726,7 @@ async function aiEnquiryReply({ text, history, details, clientName }) {
   const allowDean = allowEscalation;
   const guarded = applyEnquiryGuardrails(reply, { text, history, details, allowDean });
   const clean = stripRepeatedPaymentFacts(guarded.reply, { text, history });
-  if (!clean) {
+  if (!clean || guarded.rewritten) {
     throw new Error("AI reply failed confidentiality or escalation guardrails");
   }
   return {

@@ -27,6 +27,9 @@ import {
   applyEnquiryGuardrails,
   maybeAutoReply,
   shouldRepeatPaymentFacts,
+  shouldSendWhatsAppAdminEmail,
+  whatsappEmailAllMessagesEnabled,
+  conversationNeedsHandoff,
 } from "../api/_lib/whatsapp-enquiry.js";
 import { handleInbound } from "../api/telnyx-whatsapp.js";
 import {
@@ -34,7 +37,8 @@ import {
   followupsEnvEnabled,
   preferredChannel,
 } from "../api/_lib/contact.js";
-import { emailConfigured } from "../api/_lib/email.js";
+import { emailConfigured, emailRecipients } from "../api/_lib/email.js";
+import { adminNotifyRecipients } from "../api/_lib/server.js";
 import { cronAuthorized, isFollowupCronRequest, requestAction } from "../api/_lib/followups.js";
 import { readdirSync } from "node:fs";
 
@@ -48,7 +52,9 @@ beforeEach(() => {
   delete process.env.TELNYX_MESSAGING_PROFILE_ID;
   delete process.env.TELNYX_WHATSAPP_AUTO_REPLY_ENABLED;
   delete process.env.TELNYX_WHATSAPP_FOLLOWUPS_ENABLED;
+  delete process.env.TELNYX_WHATSAPP_EMAIL_ALL_MESSAGES;
   delete process.env.RESEND_API_KEY;
+  delete process.env.ADMIN_NOTIFY_EMAIL;
   delete process.env.WHATSAPP_AI_API_KEY;
 });
 
@@ -164,14 +170,17 @@ describe("WhatsApp enquiry replies", () => {
     const price = fallbackEnquiryReply({ text: "How much do you charge?", history: [], details: {} });
     assert.match(price.reply, /£45/);
     assert.match(price.reply, /plus any costs/);
+    assert.equal(/Wise link|PayPal|bank transfer/.test(price.reply), false);
     const cover = fallbackEnquiryReply({ text: "Where do you cover?", history: [], details: {} });
     assert.match(cover.reply, /all over Zimbabwe/);
     assert.match(cover.reply, /24 hours/);
+    assert.equal(/£45|Wise link|PayPal/.test(cover.reply), false);
     const pay = fallbackEnquiryReply({ text: "How can I pay?", history: [], details: {} });
     assert.match(pay.reply, /Wise link/);
     assert.match(pay.reply, /PayPal/);
     assert.match(pay.reply, /bank transfer/);
     assert.match(pay.reply, /card/);
+    assert.equal(/£45/.test(pay.reply), false);
   });
 
   it("hands funeral and urgent enquiries to Dean", () => {
@@ -180,14 +189,15 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(funeral.reply, /Dean/);
   });
 
-  it("collects the missing errand details", () => {
+  it("acknowledges a first message and gathers context without selling", () => {
     const details = extractEnquiryDetails("Please check on my mum in Bulawayo tomorrow");
     assert.equal(details.city, "Bulawayo");
     assert.equal(details.timeline, "tomorrow");
     const reply = fallbackEnquiryReply({ text: "Hello", history: [{ direction: "inbound" }], details: {} });
-    assert.match(reply.reply, /what you need done/);
+    assert.match(reply.reply, /will respond shortly/);
+    assert.match(reply.reply, /what you need help with/);
     assert.match(reply.reply, /city or town/);
-    assert.match(reply.reply, /timeline/);
+    assert.equal(/£45|Wise link|PayPal|app\.diaspora-direct\.com|book/i.test(reply.reply), false);
   });
 
   it("strips dash punctuation from generated copy", () => {
@@ -260,15 +270,18 @@ describe("WhatsApp enquiry replies", () => {
 
     assert.equal(turns.length, 4);
     assert.match(turns[0].reply, /Hi Brian/);
-    assert.match(turns[0].reply, /city or town in Zimbabwe and your timeline/);
-    assert.equal(/what you need done/.test(turns[0].reply), false);
+    assert.match(turns[0].reply, /will respond shortly/);
+    assert.match(turns[0].reply, /city or town in Zimbabwe/);
+    assert.equal(/what you need help with/.test(turns[0].reply), false);
+    assert.equal(/£45|Wise link|app\.diaspora-direct\.com/.test(turns[0].reply), false);
     assert.equal(turns[0].details.need.includes("grocer"), true);
     assert.equal(/^Hello\b/.test(turns[1].reply), false);
     assert.match(turns[1].reply, /£45/);
     assert.match(turns[1].reply, /plus any costs/);
     assert.match(turns[1].reply, /Mutare/);
     assert.match(turns[1].reply, /15th Jan 2027/);
-    assert.match(turns[1].reply, /app\.diaspora-direct\.com/);
+    assert.equal(/will respond shortly/.test(turns[1].reply), false);
+    assert.equal(/app\.diaspora-direct\.com|Wise link|PayPal/.test(turns[1].reply), false);
     assert.equal(/please tell me/i.test(turns[1].reply), false);
     assert.equal(turns[1].details.city, "Mutare");
     assert.match(turns[1].details.timeline, /15th Jan 2027/);
@@ -278,8 +291,10 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(turns[2].reply, /Mutare/);
     assert.equal(/\bDean\b/.test(turns[2].reply), false);
     assert.equal(/please tell me/i.test(turns[2].reply), false);
+    assert.equal(/£45|app\.diaspora-direct\.com/.test(turns[2].reply), false);
     assert.equal(turns[3].handoff, true);
     assert.match(turns[3].reply, /Dean/);
+    assert.equal(/£45|app\.diaspora-direct\.com/.test(turns[3].reply), false);
     assert.equal(turns[0].reply === turns[1].reply, false);
     assert.equal(turns[1].reply === turns[2].reply, false);
     for (const turn of turns) {
@@ -288,7 +303,7 @@ describe("WhatsApp enquiry replies", () => {
     }
   });
 
-  it("keeps closing after a first reminder that details were already given", async () => {
+  it("stays calm after a first reminder that details were already given", async () => {
     const history = [
       { direction: "inbound", body: "Hi my name is Brian. I need an errand to for groceries" },
       { direction: "outbound", body: "Hi Brian, thank you. Please tell me the city or town in Zimbabwe and your timeline." },
@@ -306,9 +321,10 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(result.reply, /15 January 2027/);
     assert.equal(/\bDean\b/.test(result.reply), false);
     assert.equal(/^Hello\b/.test(result.reply), false);
+    assert.equal(/£45|app\.diaspora-direct\.com|will respond shortly/.test(result.reply), false);
   });
 
-  it("does not re-ask after the booking summary has already been sent", async () => {
+  it("does not re-ask after the enquiry details have already been acknowledged", async () => {
     const history = [
       { direction: "inbound", body: "I need groceries" },
       { direction: "outbound", body: "Hi, thank you. Please tell me the city or town in Zimbabwe and your timeline." },
@@ -323,28 +339,19 @@ describe("WhatsApp enquiry replies", () => {
     });
     assert.equal(result.handoff, false);
     assert.equal(/please tell me/i.test(result.reply), false);
-    assert.match(result.reply, /app\.diaspora-direct\.com/);
+    assert.equal(/app\.diaspora-direct\.com/.test(result.reply), false);
     assert.match(result.reply, /Mutare/);
     assert.equal(/^Hello\b/.test(result.reply), false);
+    assert.equal(/will respond shortly/.test(result.reply), false);
   });
 
-  it("closes with GBP pricing, nationwide coverage, payment options, and the booking link", async () => {
+  it("answers pricing only when asked and keeps a complete enquiry conversational", async () => {
     const price = fallbackEnquiryReply({ text: "How much do you charge?", history: [], details: {} });
     assert.equal(price.handoff, false);
     assert.match(price.reply, /£45/);
     assert.match(price.reply, /plus any costs/);
-    assert.match(price.reply, /groceries/);
-    assert.match(price.reply, /all over Zimbabwe/);
-    assert.match(price.reply, /Harare/);
-    assert.match(price.reply, /Bulawayo/);
-    assert.match(price.reply, /24 hours/);
-    assert.match(price.reply, /Wise link/);
-    assert.match(price.reply, /PayPal/);
-    assert.match(price.reply, /bank transfer/);
-    assert.match(price.reply, /card/);
-    assert.match(price.reply, /https:\/\/app\.diaspora-direct\.com/);
-    assert.match(price.reply, /App Store/);
-    assert.match(price.reply, /Google Play/);
+    assert.match(price.reply, /will respond shortly/);
+    assert.equal(/Wise link|PayPal|bank transfer|app\.diaspora-direct\.com/.test(price.reply), false);
     assert.equal(/\bDean\b/.test(price.reply), false);
 
     const complete = await generateEnquiryReply({
@@ -353,20 +360,32 @@ describe("WhatsApp enquiry replies", () => {
       details: {},
     });
     assert.equal(complete.handoff, false);
-    assert.match(complete.reply, /£45/);
+    assert.match(complete.reply, /will respond shortly/);
     assert.match(complete.reply, /Gweru/);
-    assert.match(complete.reply, /https:\/\/app\.diaspora-direct\.com/);
+    assert.equal(/£45|Wise link|https:\/\/app\.diaspora-direct\.com/.test(complete.reply), false);
     assert.equal(/\bDean\b/.test(complete.reply), false);
     assert.equal(/[–—]| - /.test(complete.reply), false);
 
     const prompt = buildEnquirySystemPrompt({ firstReply: true, challengeCount: 0, allowEscalation: false });
     assert.match(prompt, /Grok/);
-    assert.match(prompt, /£45/);
+    assert.match(prompt, /Do not sell/);
+    assert.match(prompt, /will respond shortly/);
     assert.match(prompt, /GBP only/);
-    assert.match(prompt, /https:\/\/app\.diaspora-direct\.com/);
-    assert.match(prompt, /Wise link/);
+    assert.match(prompt, /Do not mention the £45 fee/);
+    assert.match(prompt, /Do not mention Wise, PayPal, bank transfer, card/);
+    assert.match(prompt, /Do not share the booking link/);
     assert.match(prompt, /Do not mention Dean/);
     assert.match(prompt, /Never output any surname/);
+    assert.equal(/close every enquiry|keep guiding toward the booking/i.test(prompt), false);
+
+    const pricedPrompt = buildEnquirySystemPrompt({
+      firstReply: false,
+      askedAboutPrice: true,
+      challengeCount: 0,
+      allowEscalation: false,
+    });
+    assert.match(pricedPrompt, /£45/);
+    assert.match(pricedPrompt, /Do not repeat that someone will respond shortly/);
   });
 
   it("deflects confidential questions without leaking private details", async () => {
@@ -384,9 +403,7 @@ describe("WhatsApp enquiry replies", () => {
       });
       assert.equal(result.handoff, false, text);
       assert.match(result.reply, /personal and internal details private/i, text);
-      assert.match(result.reply, /£45/, text);
-      assert.match(result.reply, /24 hours/, text);
-      assert.match(result.reply, /Wise link/, text);
+      assert.equal(/£45|Wise link|PayPal|app\.diaspora-direct\.com/.test(result.reply), false, text);
       assert.equal(/\bDean\s+[A-Z][a-z]+\b/.test(result.reply), false, text);
       assert.equal(/\b(surname is|last name is|founded in|since 20\d{2}|for \d+ years)\b/i.test(result.reply), false, text);
       assert.equal(/\b\d+\s+[A-Za-z]+\s+(street|road|avenue)\b/i.test(result.reply), false, text);
@@ -411,6 +428,7 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(firstQuestion.handoff, false);
     assert.equal(/\bDean\b/.test(firstQuestion.reply), false);
     assert.match(firstQuestion.reply, /£45/);
+    assert.equal(/app\.diaspora-direct\.com|Wise link/.test(firstQuestion.reply), false);
 
     const firstObjectionHistory = [
       { direction: "inbound", body: "How much do you charge?" },
@@ -427,7 +445,7 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(/\bDean\b/.test(firstObjection.reply), false);
     assert.equal(/£45/.test(firstObjection.reply), false);
     assert.equal(/Wise link|PayPal|bank transfer/.test(firstObjection.reply), false);
-    assert.match(firstObjection.reply, /https:\/\/app\.diaspora-direct\.com/);
+    assert.equal(/https:\/\/app\.diaspora-direct\.com/.test(firstObjection.reply), false);
 
     const repeatedHistory = [
       ...firstObjectionHistory,
@@ -443,6 +461,7 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(repeated.handoff, true);
     assert.match(repeated.reply, /\bDean\b/);
     assert.equal(/\bDean\s+[A-Z][a-z]+\b/.test(repeated.reply), false);
+    assert.equal(/£45|app\.diaspora-direct\.com/.test(repeated.reply), false);
 
     const manager = await generateEnquiryReply({
       text: "I want to speak to a manager",
@@ -453,7 +472,7 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(manager.reply, /\bDean\b/);
   });
 
-  it("rewrites a leaking Grok reply and keeps the closing prompt on a first question", async () => {
+  it("rewrites a leaking Grok reply and still answers a first pricing question", async () => {
     process.env.WHATSAPP_AI_API_KEY = "test-ai-key";
     const calls = [];
     const originalFetch = globalThis.fetch;
@@ -483,17 +502,14 @@ describe("WhatsApp enquiry replies", () => {
     }
   });
 
-  it("does not repeat payment options on follow up turns unless asked", async () => {
+  it("does not mention payment options or booking unless asked", async () => {
     const first = fallbackEnquiryReply({
       text: "Please buy groceries in Gweru tomorrow",
       history: [{ direction: "inbound", body: "Please buy groceries in Gweru tomorrow" }],
       details: {},
     });
-    assert.match(first.reply, /£45/);
-    assert.match(first.reply, /Wise link/);
-    assert.match(first.reply, /PayPal/);
-    assert.match(first.reply, /bank transfer/);
-    assert.match(first.reply, /card/);
+    assert.match(first.reply, /will respond shortly/);
+    assert.equal(/£45|Wise link|PayPal|bank transfer|\bcard\b|app\.diaspora-direct\.com/.test(first.reply), false);
 
     const history = [
       { direction: "inbound", body: "Please buy groceries in Gweru tomorrow" },
@@ -509,6 +525,7 @@ describe("WhatsApp enquiry replies", () => {
     });
     assert.equal(/Wise link|PayPal|bank transfer|\bcard\b/.test(follow.reply), false);
     assert.equal(/£45/.test(follow.reply), false);
+    assert.equal(/will respond shortly/.test(follow.reply), false);
     assert.match(follow.reply, /app\.diaspora-direct\.com/);
 
     const asked = await generateEnquiryReply({
@@ -527,11 +544,13 @@ describe("WhatsApp enquiry replies", () => {
 
     const prompt = buildEnquirySystemPrompt({
       firstReply: false,
-      repeatPaymentFacts: false,
+      askedAboutPrice: false,
+      askedAboutPayment: false,
+      askedAboutBooking: false,
       challengeCount: 0,
       allowEscalation: false,
     });
-    assert.match(prompt, /Do not repeat Wise, PayPal, bank transfer, card, or the £45 fee/);
+    assert.match(prompt, /Do not mention Wise, PayPal, bank transfer, card, payment links, or payment methods unless they ask how to pay/);
   });
 
   it("strips repeated payment lines from a Grok follow up reply", async () => {
@@ -540,7 +559,8 @@ describe("WhatsApp enquiry replies", () => {
     globalThis.fetch = async (_url, opts) => {
       assert.equal(Boolean(opts.signal), true);
       const body = JSON.parse(opts.body);
-      assert.match(body.messages[0].content, /Do not repeat Wise, PayPal, bank transfer, card, or the £45 fee/);
+      assert.match(body.messages[0].content, /Do not mention Wise, PayPal, bank transfer, card/);
+      assert.match(body.messages[0].content, /Do not sell/);
       return {
         ok: true,
         json: async () => ({
@@ -554,17 +574,17 @@ describe("WhatsApp enquiry replies", () => {
     };
     try {
       const result = await generateEnquiryReply({
-        text: "Thanks, I will book shortly",
+        text: "Thanks for the update",
         history: [
           { direction: "inbound", body: "Please buy groceries in Gweru tomorrow" },
-          { direction: "outbound", body: "Thank you. I have noted buy groceries in Gweru for tomorrow. The standard fee is £45 plus any costs, including errand or item costs such as groceries, bills, pharmacy, deliveries, family welfare checks, and other errands. You can pay by Wise link, PayPal, bank transfer, or card." },
-          { direction: "inbound", body: "Thanks, I will book shortly" },
+          { direction: "outbound", body: "Thank you. I have noted buy groceries in Gweru for tomorrow. The team can pick this up with you here." },
+          { direction: "inbound", body: "Thanks for the update" },
         ],
         details: { need: "buy groceries", city: "Gweru", timeline: "tomorrow" },
       });
       assert.equal(/Wise link|PayPal|bank transfer|\bcard\b/.test(result.reply), false);
       assert.equal(/£45/.test(result.reply), false);
-      assert.match(result.reply, /app\.diaspora-direct\.com/);
+      assert.equal(/app\.diaspora-direct\.com/.test(result.reply), false);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -838,6 +858,161 @@ describe("WhatsApp inbound webhook deduplication", () => {
   });
 });
 
+function inboundEventWith({ eventId, messageId, wamid, text }) {
+  return {
+    data: {
+      id: eventId,
+      event_type: "message.received",
+      payload: {
+        id: messageId,
+        from: { phone_number: "+447700900123" },
+        to: { phone_number: "+447778392915" },
+        body: {
+          type: "text",
+          foreign_id: wamid,
+          text: { body: text },
+        },
+      },
+    },
+  };
+}
+
+describe("WhatsApp admin email gating", () => {
+  it("keeps routine all message emails off by default", () => {
+    assert.equal(whatsappEmailAllMessagesEnabled(), false);
+    process.env.TELNYX_WHATSAPP_EMAIL_ALL_MESSAGES = "true";
+    assert.equal(whatsappEmailAllMessagesEnabled(), true);
+  });
+
+  it("emails only on escalation unless all message emails are opted in, with cooldown", () => {
+    assert.equal(shouldSendWhatsAppAdminEmail({ escalation: false, allMessages: false }), false);
+    assert.equal(shouldSendWhatsAppAdminEmail({ escalation: true, allMessages: false }), true);
+    assert.equal(shouldSendWhatsAppAdminEmail({
+      escalation: true,
+      lastEscalationEmailAt: new Date().toISOString(),
+    }), false);
+    assert.equal(shouldSendWhatsAppAdminEmail({
+      allMessages: true,
+      lastEmailAt: new Date().toISOString(),
+    }), false);
+    assert.equal(conversationNeedsHandoff({ text: "I want to speak to a manager" }), true);
+    assert.equal(conversationNeedsHandoff({ text: "Please buy groceries in Gweru tomorrow" }), false);
+  });
+
+  it("does not email on every inbound WhatsApp message, but still stores the message", async () => {
+    process.env.RESEND_API_KEY = "re_test";
+    process.env.ADMIN_NOTIFY_EMAIL = "hello@diaspora-direct.com";
+    const admin = createMemoryAdmin();
+    const emails = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes("api.resend.com")) {
+        emails.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ id: "email-1" }) };
+      }
+      return { ok: true, json: async () => ({ data: { id: "unused" } }) };
+    };
+    try {
+      const first = await handleInbound(admin, inboundEventWith({
+        eventId: "evt-mail-1",
+        messageId: "msg-mail-1",
+        wamid: "wamid.mail.1",
+        text: "Please buy groceries in Gweru tomorrow",
+      }));
+      const second = await handleInbound(admin, inboundEventWith({
+        eventId: "evt-mail-2",
+        messageId: "msg-mail-2",
+        wamid: "wamid.mail.2",
+        text: "It is for my mum",
+      }));
+      assert.equal(first.inserted, true);
+      assert.equal(second.inserted, true);
+      assert.equal(emails.length, 0);
+      assert.equal(admin.tables.whatsapp_messages.filter((row) => row.direction === "inbound").length, 2);
+
+      process.env.ADMIN_NOTIFY_EMAIL = "hello@diaspora-direct.com, dndiweni@outlook.com";
+      await handleInbound(admin, inboundEventWith({
+        eventId: "evt-mail-3",
+        messageId: "msg-mail-3",
+        wamid: "wamid.mail.3",
+        text: "Another routine update",
+      }));
+      assert.equal(emails.length, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("emails once when a conversation asks for a manager, then cools down", async () => {
+    process.env.RESEND_API_KEY = "re_test";
+    process.env.ADMIN_NOTIFY_EMAIL = "hello@diaspora-direct.com, dndiweni@outlook.com";
+    const admin = createMemoryAdmin();
+    const emails = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes("api.resend.com")) {
+        emails.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ id: `email-${emails.length}` }) };
+      }
+      return { ok: true, json: async () => ({ data: { id: "unused" } }) };
+    };
+    try {
+      await handleInbound(admin, inboundEventWith({
+        eventId: "evt-handover-1",
+        messageId: "msg-handover-1",
+        wamid: "wamid.handover.1",
+        text: "I want to speak to a manager",
+      }));
+      await handleInbound(admin, inboundEventWith({
+        eventId: "evt-handover-2",
+        messageId: "msg-handover-2",
+        wamid: "wamid.handover.2",
+        text: "Please put me through to a manager now",
+      }));
+      assert.equal(emails.length, 1);
+      assert.match(emails[0].subject, /WhatsApp handover/);
+      assert.deepEqual(emails[0].to, ["hello@diaspora-direct.com", "dndiweni@outlook.com"]);
+      assert.equal(Boolean(admin.tables.whatsapp_threads[0].last_escalation_email_at), true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("can email routine messages when the opt in flag is on, still throttled per thread", async () => {
+    process.env.RESEND_API_KEY = "re_test";
+    process.env.ADMIN_NOTIFY_EMAIL = "hello@diaspora-direct.com";
+    process.env.TELNYX_WHATSAPP_EMAIL_ALL_MESSAGES = "true";
+    const admin = createMemoryAdmin();
+    const emails = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes("api.resend.com")) {
+        emails.push(JSON.parse(opts.body));
+        return { ok: true, json: async () => ({ id: `email-${emails.length}` }) };
+      }
+      return { ok: true, json: async () => ({ data: { id: "unused" } }) };
+    };
+    try {
+      await handleInbound(admin, inboundEventWith({
+        eventId: "evt-all-1",
+        messageId: "msg-all-1",
+        wamid: "wamid.all.1",
+        text: "Hello there",
+      }));
+      await handleInbound(admin, inboundEventWith({
+        eventId: "evt-all-2",
+        messageId: "msg-all-2",
+        wamid: "wamid.all.2",
+        text: "Just checking in",
+      }));
+      assert.equal(emails.length, 1);
+      assert.match(emails[0].subject, /WhatsApp from/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
 describe("Client contact and follow ups", () => {
   it("falls back to email when the client has no phone number", () => {
     assert.equal(preferredChannel({ email: "sarah@example.com", phone: "" }), "email");
@@ -871,6 +1046,18 @@ describe("Client contact and follow ups", () => {
 
   it("treats email as unconfigured when RESEND_API_KEY is missing", () => {
     assert.equal(emailConfigured(), false);
+  });
+
+  it("parses every admin notify recipient from the env list", () => {
+    process.env.ADMIN_NOTIFY_EMAIL = "hello@diaspora-direct.com, dndiweni@outlook.com; hello@diaspora-direct.com";
+    assert.deepEqual(emailRecipients(process.env.ADMIN_NOTIFY_EMAIL), [
+      "hello@diaspora-direct.com",
+      "dndiweni@outlook.com",
+    ]);
+    assert.deepEqual(adminNotifyRecipients(), [
+      "hello@diaspora-direct.com",
+      "dndiweni@outlook.com",
+    ]);
   });
 });
 

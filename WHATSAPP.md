@@ -15,6 +15,7 @@ Add these in Vercel. Never commit real keys.
 | `TELNYX_PUBLIC_KEY` | Telnyx webhook signing public key, base64, from Mission Control |
 | `TELNYX_WHATSAPP_ENABLED` | Set to `true` to allow outbound WhatsApp. Any other value is a safe no op |
 | `TELNYX_WHATSAPP_AUTO_REPLY_ENABLED` | Set to `true` to allow enquiry auto replies. Defaults to off |
+| `TELNYX_WHATSAPP_EMAIL_ALL_MESSAGES` | Set to `true` to email the admin inbox for routine inbound WhatsApp messages. Defaults to off. Escalation and handover emails still send, at most once per conversation during the cooldown |
 | `TELNYX_WHATSAPP_FOLLOWUPS_ENABLED` | Set to `true` to allow automated follow ups. Defaults to off |
 | `CRON_SECRET` | Shared secret for `/api/admin-whatsapp?action=followups` |
 | `RESEND_API_KEY` | Existing email sending. Follow ups and contact fall back to email when a client has no phone |
@@ -33,7 +34,7 @@ Admins see stored WhatsApp messages on the Admin tab at `https://app.diaspora-di
 
 ## Database
 
-Apply `supabase/migrations/20261221_whatsapp_messages.sql` and then `supabase/migrations/20261221_whatsapp_followups.sql` in the Supabase SQL editor. The first creates WhatsApp storage and the auto reply toggle. The second adds email rows to the timeline, the follow ups toggle, and follow up history.
+Apply `supabase/migrations/20261221_whatsapp_messages.sql`, then `supabase/migrations/20261221_whatsapp_followups.sql`, then `supabase/migrations/20261224_whatsapp_admin_email.sql` in the Supabase SQL editor. The first creates WhatsApp storage and the auto reply toggle. The second adds email rows to the timeline, the follow ups toggle, and follow up history. The third stores admin email timestamps so handover alerts are not repeated.
 
 ## Telnyx webhook
 
@@ -63,7 +64,9 @@ Enquiry auto replies send only when all of these are true:
 
 A conversation pauses when Dean replies from the WhatsApp Business app, when an admin replies in the app, or when an enquiry is handed to Dean. Resume it from the request or client admin screen.
 
-The enquiry bot remembers the client's name, what they need, the city or town, and the timeline, including dates such as 15 January 2027. It answers price, payment, and coverage questions without asking again for details already given, quotes £45 plus any costs in GBP, and keeps guiding the client toward booking at `https://app.diaspora-direct.com`. A first question or single objection gets a helpful closing reply. After repeated challenges, or if the client explicitly asks for a manager, the bot offers a handover to Dean and pauses auto replies. Personal and internal details stay private, including surnames, addresses, and company history.
+Incoming WhatsApp messages are stored in Supabase and still trigger admin push notifications. The only email path for an inbound WhatsApp message is `ADMIN_NOTIFY_EMAIL` through `/api/telnyx-whatsapp`. That send is skipped for routine messages unless `TELNYX_WHATSAPP_EMAIL_ALL_MESSAGES=true`, so every inbox that receives those alerts, including forwarded copies, stays quiet. When a conversation escalates or asks for manager Dean, the webhook emails `ADMIN_NOTIFY_EMAIL` at most once per conversation during a 6 hour cooldown.
+
+The enquiry bot warmly acknowledges the sender, says someone from the Diaspora Direct team will respond shortly on first contact, and can continue a simple dialogue. It remembers the client's name, what they need, the city or town, and the timeline, including dates such as 15 January 2027. It answers price, payment, coverage, and booking questions only when asked, quotes £45 plus any costs in GBP only if asked, and does not push booking or payment. A first question or single objection gets a calm helpful reply. After repeated challenges, or if the client explicitly asks for a manager, the bot offers a handover to Dean and pauses auto replies. Personal and internal details stay private, including surnames, addresses, and company history.
 
 ## Contact and follow ups
 
