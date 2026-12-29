@@ -52,6 +52,18 @@ const FAMILY_RELATIVE = /\b(?:my|our) (?:own )?(?:mum|mom|mother|dad|father|son|
 const GROUP_OR_SCHOOL_ASK = /\b(orphans?|committee|pupils?|students?|our school|the school|school children|school kids|\d+\s+(?:children|kids|orphans|pupils|students)|children across|kids across)\b/i;
 const FUNDING_PROMISE = /\b(we (?:do|can|could|will|would) (?:help with school fees|fund|sponsor|donate)|how many (?:children|kids|orphans|pupils|students)|how much (?:do you need|would you need|are you hoping|is needed)|happy to (?:help|support|fund|sponsor) (?:with )?(?:the )?(?:fees|funding|school)|we offer (?:sponsorship|donations|funding|grants)|we (?:fund|sponsor|donate to))\b/i;
 const AID_PROBING = /\b(how many (?:children|kids|orphans|pupils|students)|how much (?:do you need|would you need|are you hoping|is needed)|which school|what(?:'s| is) the (?:total|amount)|roughly how many)\b/i;
+const FIRST_PERSON_ECHO = /\b(?:i need|i want|i would like|i am looking|i'm looking|my niece|my nephew|my mum|my mom|my mother|my dad|my father|my son|my daughter|my brother|my sister|my aunt|my uncle|my cousin|my grandmother|my grandma|my grandfather|my grandpa|my gran|my relative|my family|my child|my children|my kids|my wife|my husband|noted you to|have you to)\b/i;
+const NEED_TOPICS = [
+  [/\bschool fees?\b/i, "school fees"],
+  [/\bgrocer(?:y|ies)\b/i, "groceries"],
+  [/\bwelfare(?: check| visit)?\b/i, "a welfare check"],
+  [/\b(?:zesa|bills?)\b/i, "bills"],
+  [/\bpharmac(?:y|ies)\b/i, "pharmacy"],
+  [/\bdeliver(?:y|ies)\b/i, "a delivery"],
+  [/\b(?:property|home|stand) check\b/i, "a property check"],
+  [/\bdocuments?\b/i, "documents"],
+  [/\bshopping\b/i, "shopping"],
+];
 
 const CITY_NAMES = [
   "victoria falls",
@@ -492,16 +504,49 @@ function openReply(body, { firstName: name, firstReply }) {
   return text;
 }
 
+export function looksLikeFirstPersonEcho(reply) {
+  return FIRST_PERSON_ECHO.test(String(reply || ""));
+}
+
+function safeNeedTopic(need) {
+  const raw = String(need || "");
+  for (const [pattern, label] of NEED_TOPICS) {
+    if (pattern.test(raw)) return label;
+  }
+  return "";
+}
+
+function requestPhrase(details) {
+  const topic = safeNeedTopic(details?.need);
+  if (topic) return `your request about ${topic}`;
+  if (details?.need) return "your request";
+  return "";
+}
+
 function summarySentence(details) {
-  if (details.need && details.city && details.timeline) {
-    return `I have noted ${details.need} in ${details.city} for ${details.timeline}.`;
+  const request = requestPhrase(details);
+  if (request && details.city && details.timeline) {
+    return `I have noted ${request} in ${details.city} for ${details.timeline}.`;
   }
-  if (details.need && details.city) {
-    return `I have noted ${details.need} in ${details.city}.`;
+  if (request && details.city) {
+    return `I have noted ${request} in ${details.city}.`;
   }
-  if (details.need) return `I have noted ${details.need}.`;
+  if (request) return `I have noted ${request}.`;
   if (details.city) return `I have noted ${details.city}.`;
   return "";
+}
+
+function stillNotedSentence(details) {
+  const request = requestPhrase(details) || "your request";
+  if (details.city && details.timeline) {
+    return `I still have ${request} in ${details.city} for ${details.timeline}.`;
+  }
+  if (details.city) return `I still have ${request} in ${details.city}.`;
+  return `I still have ${request}.`;
+}
+
+function genericNotedReply() {
+  return "Thanks, I have noted your request and the team will pick it up with you here.";
 }
 
 function missingPrompt(missing) {
@@ -624,6 +669,18 @@ export function applyEnquiryGuardrails(reply, { text, history = [], details = {}
     const rewritten = sanitizeWhatsAppCopy(clean.replace(/^(?:hi|hello|hey)\s+[A-Za-z][A-Za-z'-]{1,30}\b[,!]?\s*/i, "Hello, "));
     return { reply: rewritten, rewritten: true, handoff: false };
   }
+  if (looksLikeFirstPersonEcho(clean)) {
+    const safe = fallbackEnquiryReply({
+      text,
+      history,
+      details,
+      clientName: name,
+    });
+    const rewritten = looksLikeFirstPersonEcho(safe.reply)
+      ? sanitizeWhatsAppCopy(genericNotedReply())
+      : safe.reply;
+    return { reply: rewritten, rewritten: true, handoff: false };
+  }
   if (!allowDean && /\bdean\b/i.test(clean)) {
     return { reply: "", rewritten: true, handoff: false };
   }
@@ -631,7 +688,12 @@ export function applyEnquiryGuardrails(reply, { text, history = [], details = {}
 }
 
 function finishReply(reply, details, history, greeting) {
-  const clean = sanitizeWhatsAppCopy(reply);
+  let clean = sanitizeWhatsAppCopy(reply);
+  if (looksLikeFirstPersonEcho(clean)) {
+    clean = sanitizeWhatsAppCopy(
+      [summarySentence(details) || genericNotedReply(), "The team can pick this up with you here."].filter(Boolean).join(" ")
+    );
+  }
   const previous = lastOutboundReply(history);
   if (previous && clean === previous) {
     const variant = sanitizeWhatsAppCopy(
@@ -710,12 +772,9 @@ export function fallbackEnquiryReply({ text, history = [], details = {}, clientN
   }
 
   if (complete && alreadySummarised(history)) {
-    const still = extracted.timeline
-      ? `I still have ${extracted.need} in ${extracted.city} for ${extracted.timeline}.`
-      : `I still have ${extracted.need} in ${extracted.city}.`;
     return finishReply(
       openReply(
-        `Thank you. ${still} The team can continue from here whenever you are ready.`,
+        `Thank you. ${stillNotedSentence(extracted)} The team can continue from here whenever you are ready.`,
         replyContext
       ),
       extracted,
@@ -779,6 +838,7 @@ export function buildEnquirySystemPrompt({
     "Never ask again for a detail the client has already given.",
     "If they ask about price, payment, coverage, or booking, answer the question helpfully without pushing the next sale step.",
     "If they have shared what they need or where in Zimbabwe, acknowledge it naturally.",
+    "Never repeat the client's first person wording. Do not echo phrases such as I need, my niece, or you to. Paraphrase as your request, for example your request about school fees in Harare. If you cannot paraphrase safely, say you have noted their request.",
     "Never send the same reply twice in a row.",
     "Do not escalate on a first question or mild hesitation. Answer calmly and keep the conversation going.",
     `The client has raised ${challengeCount} challenge${challengeCount === 1 ? "" : "s"} or objection${challengeCount === 1 ? "" : "s"} in this conversation.`,

@@ -26,6 +26,7 @@ import {
   looksLikeConfidentialQuestion,
   looksLikeAidOrFundingRequest,
   looksLikeFamilyPaidErrand,
+  looksLikeFirstPersonEcho,
   conversationChallengeCount,
   applyEnquiryGuardrails,
   maybeAutoReply,
@@ -330,6 +331,7 @@ describe("WhatsApp enquiry replies", () => {
     for (const turn of turns) {
       assert.equal(/[–—]| - /.test(turn.reply), false);
       assert.equal(/Hello, The/.test(turn.reply), false);
+      assert.equal(looksLikeFirstPersonEcho(turn.reply), false, turn.reply);
     }
   });
 
@@ -392,9 +394,11 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(complete.handoff, false);
     assert.match(complete.reply, /will respond shortly/);
     assert.match(complete.reply, /Gweru/);
+    assert.match(complete.reply, /your request about groceries/);
     assert.equal(/£45|Wise link|https:\/\/app\.diaspora-direct\.com/.test(complete.reply), false);
     assert.equal(/\bDean\b/.test(complete.reply), false);
     assert.equal(/[–—]| - /.test(complete.reply), false);
+    assert.equal(looksLikeFirstPersonEcho(complete.reply), false);
 
     const prompt = buildEnquirySystemPrompt({ firstReply: true, challengeCount: 0, allowEscalation: false });
     assert.match(prompt, /Grok/);
@@ -410,6 +414,7 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(prompt, /Never promise, imply, or offer funding, sponsorship, donations/);
     assert.match(prompt, /Do not ask how many children, how much is needed/);
     assert.match(prompt, /Never greet them as Okay/);
+    assert.match(prompt, /Never repeat the client's first person wording/);
     assert.equal(/close every enquiry|keep guiding toward the booking/i.test(prompt), false);
 
     const pricedPrompt = buildEnquirySystemPrompt({
@@ -637,8 +642,35 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(result.handoff, false);
     assert.match(result.reply, /will respond shortly/);
     assert.match(result.reply, /Harare/);
+    assert.match(result.reply, /your request about school fees/);
     assert.equal(/cannot fund, sponsor, or donate/.test(result.reply), false);
     assert.equal(/how many children/i.test(result.reply), false);
+    assert.equal(looksLikeFirstPersonEcho(result.reply), false);
+    assert.equal(/\byou to\b|\bmy niece\b|\bI need\b/i.test(result.reply), false);
+  });
+
+  it("paraphrases a first person school fees request instead of echoing it", async () => {
+    const text = "I need you to settle school fees for my niece in Harare tomorrow";
+    const result = await generateEnquiryReply({
+      text,
+      history: [{ direction: "inbound", body: text }],
+      details: {},
+    });
+    assert.equal(result.handoff, false);
+    assert.match(result.reply, /your request about school fees/);
+    assert.match(result.reply, /Harare/);
+    assert.equal(/\byou to\b|\bmy niece\b|\bI need\b/i.test(result.reply), false);
+    assert.equal(looksLikeFirstPersonEcho(result.reply), false);
+    assert.equal(/I have noted you to settle/i.test(result.reply), false);
+    assert.equal(/[–—]| - /.test(result.reply), false);
+
+    const leaked = applyEnquiryGuardrails(
+      "I have noted you to settle school fees for my niece in Harare for tomorrow.",
+      { text, history: [], details: {} }
+    );
+    assert.equal(leaked.rewritten, true);
+    assert.equal(/\byou to\b|\bmy niece\b|\bI need\b/i.test(leaked.reply), false);
+    assert.match(leaked.reply, /your request about school fees|noted your request/);
   });
 
   it("rewrites a Grok reply that implies Diaspora Direct funds school fees", async () => {
