@@ -20,9 +20,13 @@ import {
   extractEnquiryDetails,
   extractTimeline,
   extractClientName,
+  usableGreetingName,
   generateEnquiryReply,
   buildEnquirySystemPrompt,
   looksLikeConfidentialQuestion,
+  looksLikeAidOrFundingRequest,
+  looksLikeFamilyPaidErrand,
+  looksLikeFirstPersonEcho,
   conversationChallengeCount,
   applyEnquiryGuardrails,
   maybeAutoReply,
@@ -243,6 +247,33 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(extractClientName("I am in Mutare"), "");
   });
 
+  it("does not treat Okay or other acknowledgements as a person's name", () => {
+    const samples = [
+      "I am okay",
+      "I'm okay",
+      "Im okay",
+      "it's okay",
+      "it is okay",
+      "this is okay",
+      "I am Okay thanks",
+      "Okay",
+      "I am fine",
+    ];
+    for (const text of samples) {
+      assert.equal(extractClientName(text), "", text);
+    }
+    assert.equal(usableGreetingName("Okay"), "");
+    assert.equal(usableGreetingName("Brian"), "Brian");
+    const reply = fallbackEnquiryReply({
+      text: "I am okay, just checking",
+      history: [],
+      details: {},
+      clientName: "Okay",
+    });
+    assert.equal(/\bOkay\b/.test(reply.reply), false);
+    assert.match(reply.reply, /^Hello,/);
+  });
+
   it("replays the Brian grocery transcript without looping or re-asking", async () => {
     const turns = [];
     let details = {};
@@ -300,6 +331,7 @@ describe("WhatsApp enquiry replies", () => {
     for (const turn of turns) {
       assert.equal(/[–—]| - /.test(turn.reply), false);
       assert.equal(/Hello, The/.test(turn.reply), false);
+      assert.equal(looksLikeFirstPersonEcho(turn.reply), false, turn.reply);
     }
   });
 
@@ -362,9 +394,11 @@ describe("WhatsApp enquiry replies", () => {
     assert.equal(complete.handoff, false);
     assert.match(complete.reply, /will respond shortly/);
     assert.match(complete.reply, /Gweru/);
+    assert.match(complete.reply, /your request about groceries/);
     assert.equal(/£45|Wise link|https:\/\/app\.diaspora-direct\.com/.test(complete.reply), false);
     assert.equal(/\bDean\b/.test(complete.reply), false);
     assert.equal(/[–—]| - /.test(complete.reply), false);
+    assert.equal(looksLikeFirstPersonEcho(complete.reply), false);
 
     const prompt = buildEnquirySystemPrompt({ firstReply: true, challengeCount: 0, allowEscalation: false });
     assert.match(prompt, /Grok/);
@@ -376,6 +410,11 @@ describe("WhatsApp enquiry replies", () => {
     assert.match(prompt, /Do not share the booking link/);
     assert.match(prompt, /Do not mention Dean/);
     assert.match(prompt, /Never output any surname/);
+    assert.match(prompt, /not a charity, sponsor, donor, lender, or grant maker/);
+    assert.match(prompt, /Never promise, imply, or offer funding, sponsorship, donations/);
+    assert.match(prompt, /Do not ask how many children, how much is needed/);
+    assert.match(prompt, /Never greet them as Okay/);
+    assert.match(prompt, /Never repeat the client's first person wording/);
     assert.equal(/close every enquiry|keep guiding toward the booking/i.test(prompt), false);
 
     const pricedPrompt = buildEnquirySystemPrompt({
@@ -551,6 +590,127 @@ describe("WhatsApp enquiry replies", () => {
       allowEscalation: false,
     });
     assert.match(prompt, /Do not mention Wise, PayPal, bank transfer, card, payment links, or payment methods unless they ask how to pay/);
+  });
+
+  it("declines school fee funding requests without implying support or asking how many children", async () => {
+    const inbound = "I am the school committee chair. We need school fees for 145 orphans in Mat North.";
+    assert.equal(looksLikeAidOrFundingRequest(inbound), true);
+    const result = await generateEnquiryReply({
+      text: inbound,
+      history: [{ direction: "inbound", body: inbound }],
+      details: {},
+    });
+    assert.equal(result.handoff, false);
+    assert.match(result.reply, /will respond shortly/);
+    assert.match(result.reply, /paid service that helps families abroad support their own relatives/);
+    assert.match(result.reply, /cannot fund, sponsor, or donate/);
+    assert.match(result.reply, /The team will read your message/);
+    assert.equal(/how many children|how much|which city or town|we do help with school fees|we can help with that/i.test(result.reply), false);
+    assert.equal(/£45|Wise link|PayPal|app\.diaspora-direct\.com|\bDean\b/.test(result.reply), false);
+    assert.equal(/[–—]| - /.test(result.reply), false);
+  });
+
+  it("declines donation, job, and partnership requests without offering a commitment", async () => {
+    const cases = [
+      "Can you donate towards uniforms for our charity?",
+      "Are you hiring? I am looking for a job in Harare.",
+      "Would Diaspora Direct like to partner with our organisation?",
+    ];
+    for (const text of cases) {
+      assert.equal(looksLikeAidOrFundingRequest(text), true, text);
+      const result = await generateEnquiryReply({
+        text,
+        history: [{ direction: "inbound", body: text }],
+        details: {},
+      });
+      assert.equal(result.handoff, false, text);
+      assert.match(result.reply, /paid service that helps families abroad support their own relatives/, text);
+      assert.match(result.reply, /The team will read your message/, text);
+      assert.equal(/we can help with that|how many|which city or town|£45|\bDean\b/i.test(result.reply), false, text);
+    }
+  });
+
+  it("still treats a family request to pay a relative's school fees as a paid errand", async () => {
+    const text = "Please pay school fees for my niece in Harare tomorrow";
+    assert.equal(looksLikeFamilyPaidErrand(text), true);
+    assert.equal(looksLikeAidOrFundingRequest(text), false);
+    const result = await generateEnquiryReply({
+      text,
+      history: [{ direction: "inbound", body: text }],
+      details: {},
+    });
+    assert.equal(result.handoff, false);
+    assert.match(result.reply, /will respond shortly/);
+    assert.match(result.reply, /Harare/);
+    assert.match(result.reply, /your request about school fees/);
+    assert.equal(/cannot fund, sponsor, or donate/.test(result.reply), false);
+    assert.equal(/how many children/i.test(result.reply), false);
+    assert.equal(looksLikeFirstPersonEcho(result.reply), false);
+    assert.equal(/\byou to\b|\bmy niece\b|\bI need\b/i.test(result.reply), false);
+  });
+
+  it("paraphrases a first person school fees request instead of echoing it", async () => {
+    const text = "I need you to settle school fees for my niece in Harare tomorrow";
+    const result = await generateEnquiryReply({
+      text,
+      history: [{ direction: "inbound", body: text }],
+      details: {},
+    });
+    assert.equal(result.handoff, false);
+    assert.match(result.reply, /your request about school fees/);
+    assert.match(result.reply, /Harare/);
+    assert.equal(/\byou to\b|\bmy niece\b|\bI need\b/i.test(result.reply), false);
+    assert.equal(looksLikeFirstPersonEcho(result.reply), false);
+    assert.equal(/I have noted you to settle/i.test(result.reply), false);
+    assert.equal(/[–—]| - /.test(result.reply), false);
+
+    const leaked = applyEnquiryGuardrails(
+      "I have noted you to settle school fees for my niece in Harare for tomorrow.",
+      { text, history: [], details: {} }
+    );
+    assert.equal(leaked.rewritten, true);
+    assert.equal(/\byou to\b|\bmy niece\b|\bI need\b/i.test(leaked.reply), false);
+    assert.match(leaked.reply, /your request about school fees|noted your request/);
+  });
+
+  it("rewrites a Grok reply that implies Diaspora Direct funds school fees", async () => {
+    process.env.WHATSAPP_AI_API_KEY = "test-ai-key";
+    const inbound = "We need help with school fees for children across Zimbabwe including in Mat North.";
+    const originalFetch = globalThis.fetch;
+    let called = 0;
+    globalThis.fetch = async () => {
+      called += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: "We do help with school fees for children across Zimbabwe including in Mat North. Could you let me know roughly how many children you are hoping we could support?",
+            },
+          }],
+        }),
+      };
+    };
+    try {
+      const result = await generateEnquiryReply({
+        text: inbound,
+        history: [{ direction: "inbound", body: inbound }],
+        details: {},
+      });
+      assert.equal(called, 0);
+      assert.match(result.reply, /cannot fund, sponsor, or donate/);
+      assert.equal(/how many children|we do help with school fees/i.test(result.reply), false);
+
+      const leaked = applyEnquiryGuardrails(
+        "We do help with school fees for children across Zimbabwe including in Mat North. Could you let me know roughly how many children you are hoping we could support?",
+        { text: inbound, history: [], details: {} }
+      );
+      assert.equal(leaked.rewritten, true);
+      assert.match(leaked.reply, /cannot fund, sponsor, or donate/);
+      assert.equal(/how many children|we do help with school fees/i.test(leaked.reply), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   it("strips repeated payment lines from a Grok follow up reply", async () => {

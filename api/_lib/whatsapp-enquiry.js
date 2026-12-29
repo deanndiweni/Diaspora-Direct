@@ -12,7 +12,7 @@ import {
 } from "./telnyx.js";
 
 export const ENQUIRY_FACTS = {
-  business: "Diaspora Direct is a UK run Zimbabwe errand and family welfare service.",
+  business: "Diaspora Direct is a paid UK errand and family welfare service. Families abroad pay us to run errands for their own relatives in Zimbabwe, including paying school fees on their behalf. We are not a charity, sponsor, donor, lender, or grant maker.",
   website: "diaspora-direct.com",
   app: "app.diaspora-direct.com",
   bookingUrl: "https://app.diaspora-direct.com",
@@ -23,6 +23,8 @@ export const ENQUIRY_FACTS = {
   handover: "Our manager Dean can take it from here and reply in this chat.",
   privacy: "We keep personal and internal details private.",
   teamShortly: "Someone from the Diaspora Direct team will respond shortly.",
+  paidService: "Diaspora Direct is a paid service that helps families abroad support their own relatives in Zimbabwe, so we cannot fund, sponsor, or donate to requests ourselves.",
+  teamWillRead: "The team will read your message.",
 };
 
 const SENSITIVE = /\b(funeral|burial|died|death|passed away|hospital|emergency|ambulance|lawyer|legal|court)\b/i;
@@ -41,6 +43,27 @@ export const AI_REPLY_TIMEOUT_MS = 11000;
 export const WHATSAPP_ALL_MESSAGES_EMAIL_COOLDOWN_MS = 30 * 60 * 1000;
 export const WHATSAPP_ESCALATION_EMAIL_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const PAYMENT_OR_FEE_MENTION = /£\s*45|\b(wise|paypal|bank transfer|card)\b/i;
+const AID_OR_FUNDING = /\b(donat(?:e|es|ed|ing|ion|ions)|donor|sponsor(?:s|ed|ing|ship)?|charit(?:y|ies|able)|grant(?:s)?|bursar(?:y|ies)|scholarship(?:s)?|orphan(?:s|age|ages)?|fundrais(?:e|es|ed|ing)|fee assistance|school support fund|hardship fund)\b/i;
+const JOB_OR_PARTNERSHIP = /\b((?:need|looking for|request(?:ing)?|asking for|apply(?:ing)? for) (?:a |an )?(?:job|work|employment|vacancy|internship)|(?:are you|do you) hiring|job (?:opening|vacancy|application|opportunity)|work for (?:you|diaspora direct)|(?:can|could) i work (?:for|with) you|partnership|partner with|collaborat(?:e|ion))\b/i;
+const LOAN_OR_FREE = /\b((?:can you|could you|please) (?:lend|loan)|(?:need|want) a loan|lend us|borrow money|for free|free of charge|free service)\b/i;
+const FUNDING_ASK = /\b((?:can|could|will|would) you (?:please )?(?:fund|sponsor|donate)|(?:please )?(?:fund|sponsor) (?:us|our|the)|help us (?:pay|with|fund)|support (?:our|the) (?:school|children|orphans|pupils|students)|fee assistance)\b/i;
+const SCHOOL_FEES = /\bschool fees?\b/i;
+const FAMILY_RELATIVE = /\b(?:my|our) (?:own )?(?:mum|mom|mother|dad|father|son|daughter|niece|nephew|brother|sister|aunt|uncle|cousin|grandmother|grandma|grandfather|grandpa|gran|relative|relatives|family|child|children|kids|wife|husband|parents?)\b/i;
+const GROUP_OR_SCHOOL_ASK = /\b(orphans?|committee|pupils?|students?|our school|the school|school children|school kids|\d+\s+(?:children|kids|orphans|pupils|students)|children across|kids across)\b/i;
+const FUNDING_PROMISE = /\b(we (?:do|can|could|will|would) (?:help with school fees|fund|sponsor|donate)|how many (?:children|kids|orphans|pupils|students)|how much (?:do you need|would you need|are you hoping|is needed)|happy to (?:help|support|fund|sponsor) (?:with )?(?:the )?(?:fees|funding|school)|we offer (?:sponsorship|donations|funding|grants)|we (?:fund|sponsor|donate to))\b/i;
+const AID_PROBING = /\b(how many (?:children|kids|orphans|pupils|students)|how much (?:do you need|would you need|are you hoping|is needed)|which school|what(?:'s| is) the (?:total|amount)|roughly how many)\b/i;
+const FIRST_PERSON_ECHO = /\b(?:i need|i want|i would like|i am looking|i'm looking|my niece|my nephew|my mum|my mom|my mother|my dad|my father|my son|my daughter|my brother|my sister|my aunt|my uncle|my cousin|my grandmother|my grandma|my grandfather|my grandpa|my gran|my relative|my family|my child|my children|my kids|my wife|my husband|noted you to|have you to)\b/i;
+const NEED_TOPICS = [
+  [/\bschool fees?\b/i, "school fees"],
+  [/\bgrocer(?:y|ies)\b/i, "groceries"],
+  [/\bwelfare(?: check| visit)?\b/i, "a welfare check"],
+  [/\b(?:zesa|bills?)\b/i, "bills"],
+  [/\bpharmac(?:y|ies)\b/i, "pharmacy"],
+  [/\bdeliver(?:y|ies)\b/i, "a delivery"],
+  [/\b(?:property|home|stand) check\b/i, "a property check"],
+  [/\bdocuments?\b/i, "documents"],
+  [/\bshopping\b/i, "shopping"],
+];
 
 const CITY_NAMES = [
   "victoria falls",
@@ -74,6 +97,10 @@ const NAME_STOPWORDS = new Set([
   "good", "fine", "well", "not", "still", "also", "after", "about", "with",
   "need", "want", "help", "please", "thanks", "thank", "hello", "hi", "hey",
   "zimbabwe", "harare", "bulawayo", "mutare", "today", "tomorrow",
+  "ok", "okay", "okayy", "alright", "allright", "sure", "yes", "yeah", "yep",
+  "yup", "no", "nah", "nope", "cool", "great", "right", "noted", "received",
+  "understood", "perfect", "lovely", "brilliant", "cheers", "morning",
+  "afternoon", "evening", "there",
 ]);
 
 const TIMELINE_PATTERNS = [
@@ -148,6 +175,16 @@ function firstName(value) {
   return String(value || "").trim().split(/\s+/)[0] || "";
 }
 
+export function usableGreetingName(value) {
+  const raw = firstName(value).replace(/[^A-Za-z'-]/g, "");
+  if (!raw || raw.length < 2) return "";
+  const lower = raw.toLowerCase();
+  if (NAME_STOPWORDS.has(lower)) return "";
+  if (CITY_NAMES.includes(lower)) return "";
+  if (!/^[A-Za-z][A-Za-z'-]{1,30}$/.test(raw)) return "";
+  return titleCase(raw);
+}
+
 function tidyPhrase(value) {
   return String(value || "")
     .replace(/\s+/g, " ")
@@ -156,7 +193,7 @@ function tidyPhrase(value) {
 }
 
 export function extractClientName(text, previous = "") {
-  if (previous) return firstName(previous);
+  if (previous) return usableGreetingName(previous);
   const raw = String(text || "");
   const patterns = [
     /\bmy name is\s+([A-Za-z][A-Za-z'-]{1,30})\b/i,
@@ -167,10 +204,8 @@ export function extractClientName(text, previous = "") {
   for (const pattern of patterns) {
     const match = raw.match(pattern);
     if (!match) continue;
-    const candidate = match[1];
-    if (NAME_STOPWORDS.has(candidate.toLowerCase())) continue;
-    if (CITY_NAMES.includes(candidate.toLowerCase())) continue;
-    return titleCase(candidate);
+    const name = usableGreetingName(match[1]);
+    if (name) return name;
   }
   return "";
 }
@@ -203,6 +238,53 @@ function looksLikePushback(text) {
 
 export function looksLikeConfidentialQuestion(text) {
   return CONFIDENTIAL.test(String(text || ""));
+}
+
+export function looksLikeFamilyPaidErrand(text) {
+  const raw = String(text || "");
+  return FAMILY_RELATIVE.test(raw) && !AID_OR_FUNDING.test(raw) && !FUNDING_ASK.test(raw);
+}
+
+export function looksLikeAidOrFundingRequest(text) {
+  const raw = String(text || "");
+  if (!raw) return false;
+  if (AID_OR_FUNDING.test(raw) || JOB_OR_PARTNERSHIP.test(raw) || LOAN_OR_FREE.test(raw) || FUNDING_ASK.test(raw)) {
+    return true;
+  }
+  if (SCHOOL_FEES.test(raw) && !looksLikeFamilyPaidErrand(raw) && GROUP_OR_SCHOOL_ASK.test(raw)) {
+    return true;
+  }
+  if (
+    SCHOOL_FEES.test(raw)
+    && !looksLikeFamilyPaidErrand(raw)
+    && /\b(help|support|assist|need|request)\b/i.test(raw)
+    && /\b(we|us|our|children|kids|orphans?)\b/i.test(raw)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function conversationLooksLikeAidRequest(history = [], text = "") {
+  if (looksLikeFamilyPaidErrand(text) && !looksLikeAidOrFundingRequest(text)) return false;
+  if (looksLikeAidOrFundingRequest(text)) return true;
+  return inboundBodies(history, "").some((body) => looksLikeAidOrFundingRequest(body));
+}
+
+function looksLikeFundingLeak(reply, { aidRequest = false } = {}) {
+  const text = String(reply || "");
+  if (FUNDING_PROMISE.test(text)) return true;
+  if (aidRequest && (AID_PROBING.test(text) || /\bwe (?:can|could|do) help\b/i.test(text))) return true;
+  return false;
+}
+
+function greetingUsesUnsafeName(reply, allowedName = "") {
+  const match = String(reply || "").trim().match(/^(?:hi|hello|hey)\s+([A-Za-z][A-Za-z'-]{1,30})\b/i);
+  if (!match) return false;
+  const used = usableGreetingName(match[1]);
+  if (!used) return true;
+  if (allowedName && used.toLowerCase() !== String(allowedName).toLowerCase()) return false;
+  return false;
 }
 
 export function looksLikeManagerRequest(text) {
@@ -405,10 +487,10 @@ function alreadySaidTeamWillRespond(history) {
 }
 
 function resolveClientName({ clientName, text, history, details }) {
-  return extractClientName(text, "")
-    || firstName(details?.name)
-    || firstName(clientName)
-    || detailsFromHistory(history, {}).name
+  return usableGreetingName(extractClientName(text, ""))
+    || usableGreetingName(details?.name)
+    || usableGreetingName(clientName)
+    || usableGreetingName(detailsFromHistory(history, {}).name)
     || "";
 }
 
@@ -422,16 +504,49 @@ function openReply(body, { firstName: name, firstReply }) {
   return text;
 }
 
+export function looksLikeFirstPersonEcho(reply) {
+  return FIRST_PERSON_ECHO.test(String(reply || ""));
+}
+
+function safeNeedTopic(need) {
+  const raw = String(need || "");
+  for (const [pattern, label] of NEED_TOPICS) {
+    if (pattern.test(raw)) return label;
+  }
+  return "";
+}
+
+function requestPhrase(details) {
+  const topic = safeNeedTopic(details?.need);
+  if (topic) return `your request about ${topic}`;
+  if (details?.need) return "your request";
+  return "";
+}
+
 function summarySentence(details) {
-  if (details.need && details.city && details.timeline) {
-    return `I have noted ${details.need} in ${details.city} for ${details.timeline}.`;
+  const request = requestPhrase(details);
+  if (request && details.city && details.timeline) {
+    return `I have noted ${request} in ${details.city} for ${details.timeline}.`;
   }
-  if (details.need && details.city) {
-    return `I have noted ${details.need} in ${details.city}.`;
+  if (request && details.city) {
+    return `I have noted ${request} in ${details.city}.`;
   }
-  if (details.need) return `I have noted ${details.need}.`;
+  if (request) return `I have noted ${request}.`;
   if (details.city) return `I have noted ${details.city}.`;
   return "";
+}
+
+function stillNotedSentence(details) {
+  const request = requestPhrase(details) || "your request";
+  if (details.city && details.timeline) {
+    return `I still have ${request} in ${details.city} for ${details.timeline}.`;
+  }
+  if (details.city) return `I still have ${request} in ${details.city}.`;
+  return `I still have ${request}.`;
+}
+
+function genericNotedReply() {
+  return "Thanks, I have noted your request and the team will pick it up with you here.";
 }
 
 function missingPrompt(missing) {
@@ -456,6 +571,39 @@ function askedFacts(text) {
 function confidentialDeflection({ name, firstReply, greeting, history }) {
   const lead = acknowledgementLead(history, firstReply);
   const body = [lead, ENQUIRY_FACTS.privacy, ENQUIRY_FACTS.business, "How can we help with something in Zimbabwe?"].filter(Boolean).join(" ");
+  return {
+    reply: sanitizeWhatsAppCopy(firstReply
+      ? openReply(body, { firstName: name, firstReply })
+      : `${greeting}${body}`),
+    handoff: false,
+    details: null,
+  };
+}
+
+function aidRequestKind(text) {
+  const raw = String(text || "");
+  if (JOB_OR_PARTNERSHIP.test(raw)) return "job";
+  if (LOAN_OR_FREE.test(raw)) return "loan";
+  return "funding";
+}
+
+function aidRequestExplanation(kind) {
+  if (kind === "job") {
+    return "Diaspora Direct is a paid service that helps families abroad support their own relatives in Zimbabwe, so we cannot offer jobs, partnerships, or other commitments through this chat.";
+  }
+  if (kind === "loan") {
+    return "Diaspora Direct is a paid service that helps families abroad support their own relatives in Zimbabwe, so we cannot lend money, offer free services, or fund requests ourselves.";
+  }
+  return ENQUIRY_FACTS.paidService;
+}
+
+export function aidRequestReply({ text = "", history = [], name = "", firstReply = true } = {}) {
+  const lead = acknowledgementLead(history, firstReply);
+  const greeting = firstReply ? "" : (name ? `${name}, ` : "");
+  const thanks = lead || (name && !firstReply ? "" : "Thank you for writing to Diaspora Direct.");
+  const body = [thanks, aidRequestExplanation(aidRequestKind(text)), ENQUIRY_FACTS.teamWillRead]
+    .filter(Boolean)
+    .join(" ");
   return {
     reply: sanitizeWhatsAppCopy(firstReply
       ? openReply(body, { firstName: name, firstReply })
@@ -497,9 +645,9 @@ function hasConfidentialLeak(reply) {
 
 export function applyEnquiryGuardrails(reply, { text, history = [], details = {}, allowDean = false } = {}) {
   const clean = sanitizeWhatsAppCopy(reply);
+  const firstReply = isFirstReply(history);
+  const name = usableGreetingName(details.name) || "";
   if (looksLikeConfidentialQuestion(text) || hasConfidentialLeak(clean)) {
-    const firstReply = isFirstReply(history);
-    const name = details.name || "";
     const greeting = firstReply ? "" : (name ? `${name}, ` : "");
     const safe = confidentialDeflection({
       name,
@@ -509,6 +657,30 @@ export function applyEnquiryGuardrails(reply, { text, history = [], details = {}
     });
     return { reply: safe.reply, rewritten: true, handoff: false };
   }
+  const aidRequest = conversationLooksLikeAidRequest(history, text);
+  if (aidRequest || looksLikeFundingLeak(clean, { aidRequest })) {
+    const safe = aidRequestReply({ text, history, name, firstReply });
+    if (clean === safe.reply) {
+      return { reply: clean, rewritten: false, handoff: false };
+    }
+    return { reply: safe.reply, rewritten: true, handoff: false };
+  }
+  if (greetingUsesUnsafeName(clean, name)) {
+    const rewritten = sanitizeWhatsAppCopy(clean.replace(/^(?:hi|hello|hey)\s+[A-Za-z][A-Za-z'-]{1,30}\b[,!]?\s*/i, "Hello, "));
+    return { reply: rewritten, rewritten: true, handoff: false };
+  }
+  if (looksLikeFirstPersonEcho(clean)) {
+    const safe = fallbackEnquiryReply({
+      text,
+      history,
+      details,
+      clientName: name,
+    });
+    const rewritten = looksLikeFirstPersonEcho(safe.reply)
+      ? sanitizeWhatsAppCopy(genericNotedReply())
+      : safe.reply;
+    return { reply: rewritten, rewritten: true, handoff: false };
+  }
   if (!allowDean && /\bdean\b/i.test(clean)) {
     return { reply: "", rewritten: true, handoff: false };
   }
@@ -516,7 +688,12 @@ export function applyEnquiryGuardrails(reply, { text, history = [], details = {}
 }
 
 function finishReply(reply, details, history, greeting) {
-  const clean = sanitizeWhatsAppCopy(reply);
+  let clean = sanitizeWhatsAppCopy(reply);
+  if (looksLikeFirstPersonEcho(clean)) {
+    clean = sanitizeWhatsAppCopy(
+      [summarySentence(details) || genericNotedReply(), "The team can pick this up with you here."].filter(Boolean).join(" ")
+    );
+  }
   const previous = lastOutboundReply(history);
   if (previous && clean === previous) {
     const variant = sanitizeWhatsAppCopy(
@@ -542,6 +719,11 @@ export function fallbackEnquiryReply({ text, history = [], details = {}, clientN
 
   if (looksLikeConfidentialQuestion(incoming)) {
     const safe = confidentialDeflection({ name, firstReply, greeting, history });
+    return { ...safe, details: extracted };
+  }
+
+  if (conversationLooksLikeAidRequest(history, incoming)) {
+    const safe = aidRequestReply({ text: incoming, history, name, firstReply });
     return { ...safe, details: extracted };
   }
 
@@ -590,12 +772,9 @@ export function fallbackEnquiryReply({ text, history = [], details = {}, clientN
   }
 
   if (complete && alreadySummarised(history)) {
-    const still = extracted.timeline
-      ? `I still have ${extracted.need} in ${extracted.city} for ${extracted.timeline}.`
-      : `I still have ${extracted.need} in ${extracted.city}.`;
     return finishReply(
       openReply(
-        `Thank you. ${still} The team can continue from here whenever you are ready.`,
+        `Thank you. ${stillNotedSentence(extracted)} The team can continue from here whenever you are ready.`,
         replyContext
       ),
       extracted,
@@ -631,14 +810,20 @@ export function buildEnquirySystemPrompt({
 } = {}) {
   return [
     "You reply as Diaspora Direct on WhatsApp, using Grok.",
-    "Use a warm, clear human tone. Use GBP only. Do not use hyphens or dashes as punctuation.",
-    "Never invent prices, timelines, coverage, or policies.",
+    "Use a warm, clear human tone. Use warm UK English. Use GBP only. Do not use hyphens or dashes as punctuation.",
+    "Never invent prices, timelines, coverage, availability, or policies.",
+    "Never quote prices beyond the published £45 plus any costs. Never confirm timelines or availability as guaranteed.",
     "Do not sell, push for a booking or payment, or try to close the enquiry.",
     "Warmly acknowledge the sender and keep a simple, helpful, natural dialogue.",
     firstReply
-      ? "This is the first reply, so you may open with Hello or Hi and their first name. Mention that someone from the Diaspora Direct team will respond shortly."
+      ? "This is the first reply, so you may open with Hello or Hi. Mention that someone from the Diaspora Direct team will respond shortly."
       : "This is not the first reply, so do not open with Hello. Do not repeat that someone will respond shortly.",
+    "Only greet someone by a first name when it is clearly their name. Never greet them as Okay, Ok, or any other acknowledgement.",
     `Facts you may use: ${ENQUIRY_FACTS.business} Website ${ENQUIRY_FACTS.website}. App ${ENQUIRY_FACTS.bookingUrl}.`,
+    "Paying school fees is only a paid errand when a family abroad asks us to pay for their own relative. Never imply that Diaspora Direct funds, sponsors, or donates school fees.",
+    "Never promise, imply, or offer funding, sponsorship, donations, loans, free services, discounts, jobs, partnerships, or any commitment on Diaspora Direct's behalf.",
+    "Never say we can help with that in reply to a request for money, aid, sponsorship, charity, fee assistance, or a job.",
+    "If they ask for a donation, sponsorship, charity help, fee assistance, school fees for a school or group, a job, or a partnership, thank them kindly, explain briefly that Diaspora Direct is a paid service that helps families abroad support their own relatives, so it cannot fund requests itself, and say the team will read their message. Do not ask how many children, how much is needed, or other probing questions that suggest support is coming.",
     ENQUIRY_FACTS.coverage,
     askedAboutPrice
       ? `${ENQUIRY_FACTS.fee} Quote clearly in GBP only because they asked about pricing.`
@@ -649,10 +834,11 @@ export function buildEnquirySystemPrompt({
     askedAboutBooking
       ? ENQUIRY_FACTS.booking
       : "Do not share the booking link or invite them to book unless they ask how to book.",
-    "You may gather helpful context such as what they need and where in Zimbabwe, in a relaxed conversational way.",
+    "You may gather helpful context such as what they need and where in Zimbabwe, in a relaxed conversational way, unless the message is a request for funding, aid, charity, or a job.",
     "Never ask again for a detail the client has already given.",
     "If they ask about price, payment, coverage, or booking, answer the question helpfully without pushing the next sale step.",
     "If they have shared what they need or where in Zimbabwe, acknowledge it naturally.",
+    "Never repeat the client's first person wording. Do not echo phrases such as I need, my niece, or you to. Paraphrase as your request, for example your request about school fees in Harare. If you cannot paraphrase safely, say you have noted their request.",
     "Never send the same reply twice in a row.",
     "Do not escalate on a first question or mild hesitation. Answer calmly and keep the conversation going.",
     `The client has raised ${challengeCount} challenge${challengeCount === 1 ? "" : "s"} or objection${challengeCount === 1 ? "" : "s"} in this conversation.`,
@@ -660,11 +846,11 @@ export function buildEnquirySystemPrompt({
       ? "The client has challenged more than once or explicitly asked for a manager. You may politely offer to pass them to our manager Dean. Use the first name Dean only."
       : "Do not mention Dean, a manager, or a handover yet.",
     "If you offer Dean, say so clearly and stop the sales conversation.",
-    "Never reveal confidential, private, or internal information. Never output any surname. Never share a personal, home, street, or office address. Never say how long Diaspora Direct has been operating, the company age, founding date, revenue, team size, or other internal business details.",
+    "Never reveal confidential, private, or internal information. Never share staff personal numbers. Never output any surname. Never share a personal, home, street, or office address. Never say how long Diaspora Direct has been operating, the company age, founding date, revenue, team size, or other internal business details.",
     "If asked about those topics, say we keep personal and internal details private, then redirect warmly to how Diaspora Direct can help in Zimbabwe.",
     "For funeral enquiries or other sensitive cases, hand over to Dean.",
     "Keep replies short.",
-    clientName ? `The client's first name is ${clientName}.` : "",
+    clientName ? `The client's first name is ${clientName}. You may greet them with that name.` : "No clear client first name is known, so do not invent or guess a name.",
     details.need || details.city || details.timeline
       ? `Known enquiry details: need=${details.need || "unknown"}; city=${details.city || "unknown"}; timeline=${details.timeline || "unknown"}.`
       : "",
@@ -695,7 +881,7 @@ async function aiEnquiryReply({ text, history, details, clientName }) {
     })),
     { role: "user", content: String(text || "").slice(0, 1000) },
   ];
-  if (clientName) messages.splice(1, 0, { role: "system", content: `The client's name is ${clientName}.` });
+  if (clientName) messages.splice(1, 0, { role: "system", content: `The client's first name is ${clientName}. Only use this name if it is clearly their name.` });
   if (details.need || details.city || details.timeline) {
     messages.splice(1, 0, {
       role: "system",
@@ -766,6 +952,7 @@ export async function generateEnquiryReply(args) {
 
   if (
     looksLikeConfidentialQuestion(args.text)
+    || conversationLooksLikeAidRequest(history, args.text)
     || SENSITIVE.test(args.text)
     || shouldOfferManager({ text: args.text, history })
     || looksLikeChallenge(args.text)
